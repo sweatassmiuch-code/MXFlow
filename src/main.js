@@ -1,0 +1,536 @@
+import * as THREE from 'three';
+import { FINISH_X, TRACK_HALF, centerZ, groundHeight, groundNormal, buildTrack } from './track.js';
+import { buildBike, loadBikeGLB } from './bike.js';
+import { buildRider } from './rider.js';
+
+const G = 20;
+const MAX_SPEED = 33;
+const STEP = 1 / 120;
+const START_X = -8;
+const BIKE_GLB = 'assets/bike.glb';
+const GLB_YAW = 0;
+const SHOW_RIDER = true;
+
+const $ = (id) => document.getElementById(id);
+const ui = {
+  time: $('time'), best: $('best'), speed: $('speed'), points: $('points'),
+  crashes: $('crashes'), air: $('airlabel'), flash: $('flash'),
+  start: $('start'), finish: $('finish'),
+  finishTime: $('finishTime'), finishBest: $('finishBest'),
+  finishPoints: $('finishPoints'), finishNote: $('finishNote'),
+};
+
+const canvas = $('game');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0xc6dcf2, 130, 430);
+
+const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.15, 1500);
+
+const sky = new THREE.Mesh(
+  new THREE.SphereGeometry(700, 24, 16),
+  new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      topColor: { value: new THREE.Color(0x1f5fb0) },
+      bottomColor: { value: new THREE.Color(0xe2f1ff) },
+    },
+    vertexShader: [
+      'varying float vH;',
+      'void main() {',
+      '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+      '  vH = normalize(wp.xyz).y;',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '}',
+    ].join('\n'),
+    fragmentShader: [
+      'uniform vec3 topColor;',
+      'uniform vec3 bottomColor;',
+      'varying float vH;',
+      'void main() {',
+      '  float t = clamp(vH * 1.3 + 0.12, 0.0, 1.0);',
+      '  gl_FragColor = vec4(mix(bottomColor, topColor, t), 1.0);',
+      '}',
+    ].join('\n'),
+  })
+);
+sky.frustumCulled = false;
+scene.add(sky);
+
+const hemi = new THREE.HemisphereLight(0xbdd9ff, 0x5d4a33, 1.0);
+scene.add(hemi);
+
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.1);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -48;
+sun.shadow.camera.right = 48;
+sun.shadow.camera.top = 48;
+sun.shadow.camera.bottom = -48;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 240;
+sun.shadow.bias = -0.0009;
+sun.shadow.normalBias = 0.03;
+scene.add(sun);
+scene.add(sun.target);
+
+buildTrack(scene);
+
+const bikeRoot = new THREE.Group();
+const bikeTilt = new THREE.Group();
+const pitchGroup = new THREE.Group();
+const bikeModel = new THREE.Group();
+bikeRoot.add(bikeTilt);
+bikeTilt.add(pitchGroup);
+pitchGroup.add(bikeModel);
+scene.add(bikeRoot);
+
+const parts = buildBike();
+bikeModel.add(parts.root);
+
+const rider = buildRider();
+rider.root.visible = SHOW_RIDER;
+bikeModel.add(rider.root);
+
+loadBikeGLB(bikeModel, parts.root, BIKE_GLB, { yaw: GLB_YAW });
+
+const state = {
+  pos: new THREE.Vector3(START_X, 0, centerZ(START_X)),
+  yaw: 0,
+  speed: 0,
+  vy: 0,
+  grounded: true,
+  pitch: 0,
+  pitchVel: 0,
+  airT: 0,
+  crashT: 0,
+  lean: 0,
+  steer: 0,
+  susp: 0,
+};
+state.pos.y = groundHeight(state.pos.x, state.pos.z);
+const lastSafe = state.pos.clone();
+
+const keys = Object.create(null);
+const touch = { gas: false, brake: false, left: false, right: false };
+
+let started = false;
+let finished = false;
+let runTime = 0;
+let points = 0;
+let crashes = 0;
+let pitchVis = 0;
+let shake = 0;
+let safeTimer = 0;
+let hudTimer = 0;
+
+function fmt(t) {
+  return t.toFixed(2).replace('.', ',') + ' s';
+}
+
+function bestTime() {
+  const raw = localStorage.getItem('mxflow.best');
+  if (raw === null) return null;
+  const v = parseFloat(raw);
+  return isFinite(v) ? v : null;
+}
+
+function flash(text) {
+  if (!ui.flash) return;
+  const el = document.createElement('div');
+  el.className = 'flashmsg';
+  el.textContent = text;
+  ui.flash.appendChild(el);
+  window.setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 1500);
+}
+
+function startRun() {
+  if (started || finished) return;
+  started = true;
+  if (ui.start) ui.start.classList.remove('show');
+}
+
+function finishRun() {
+  if (finished) return;
+  finished = true;
+  const prev = bestTime();
+  let note = 'Durchgefahren \u2014 sauber! Punkte: ' + points;
+  if (prev === null || runTime < prev) {
+    localStorage.setItem('mxflow.best', String(runTime));
+    note = 'Neue Bestzeit! ' + (prev === null ? '' : '(' + fmt(prev) + ' unterboten)');
+  }
+  if (ui.finishTime) ui.finishTime.textContent = fmt(runTime);
+  if (ui.finishBest) ui.finishBest.textContent = fmt(bestTime());
+  if (ui.finishPoints) ui.finishPoints.textContent = String(points);
+  if (ui.finishNote) ui.finishNote.textContent = note;
+  if (ui.finish) ui.finish.classList.add('show');
+  state.speed = 0;
+}
+
+function crash(reason) {
+  if (state.crashT > 0) return;
+  state.crashT = 1.3;
+  crashes++;
+  flash(reason);
+  state.speed *= 0.2;
+  shake = 0.5;
+}
+
+function respawn() {
+  state.pos.copy(lastSafe);
+  state.pos.y = groundHeight(state.pos.x, state.pos.z);
+  state.speed = 0;
+  state.vy = 0;
+  state.pitch = 0;
+  state.pitchVel = 0;
+  state.grounded = true;
+  state.crashT = 0;
+  state.lean = 0;
+  pitchVis = 0;
+}
+
+function reset() {
+  started = false;
+  finished = false;
+  runTime = 0;
+  points = 0;
+  crashes = 0;
+  shake = 0;
+  pitchVis = 0;
+  state.pos.set(START_X, 0, centerZ(START_X));
+  state.pos.y = groundHeight(START_X, centerZ(START_X));
+  state.yaw = 0;
+  state.speed = 0;
+  state.vy = 0;
+  state.grounded = true;
+  state.pitch = 0;
+  state.pitchVel = 0;
+  state.airT = 0;
+  state.crashT = 0;
+  state.lean = 0;
+  state.steer = 0;
+  state.susp = 0;
+  lastSafe.copy(state.pos);
+  if (ui.start) ui.start.classList.remove('show');
+  if (ui.finish) ui.finish.classList.remove('show');
+  updateCamera(0.016, true);
+}
+
+const _fwd = new THREE.Vector3();
+
+function readInput() {
+  const gas = !!(keys['KeyW'] || keys['ArrowUp'] || touch.gas);
+  const brake = !!(keys['KeyS'] || keys['ArrowDown'] || touch.brake);
+  const right = !!(keys['KeyD'] || keys['ArrowRight'] || touch.right);
+  const left = !!(keys['KeyA'] || keys['ArrowLeft'] || touch.left);
+  return { gas, brake, steer: (right ? 1 : 0) - (left ? 1 : 0), any: gas || brake || right || left };
+}
+
+function land(h) {
+  state.pos.y = h;
+  state.grounded = true;
+  state.vy = 0;
+
+  const n = Math.atan2(Math.sin(state.pitch), Math.cos(state.pitch));
+  if (Math.abs(n) > 1.15) {
+    crash('Sturz bei der Landung');
+    return;
+  }
+
+  if (state.airT > 0.55) {
+    const add = 100 + Math.round(state.airT * 220);
+    points += add;
+    flash('AIR ' + fmt(state.airT) + '  +' + add);
+  }
+
+  const flips = Math.floor((Math.abs(state.pitch) + 0.6) / (Math.PI * 2));
+  if (flips > 0) {
+    points += 500 * flips;
+    flash((flips > 1 ? flips + 'x ' : '') + 'FLIP  +' + 500 * flips);
+  }
+
+  state.pitch = 0;
+  state.pitchVel = 0;
+  pitchVis = n;
+  state.airT = 0;
+  state.speed *= 0.94;
+  state.susp = 1;
+  shake = Math.min(0.35, Math.abs(state.vy) * 0.02 + 0.08);
+}
+
+function physics(dt) {
+  const inp = readInput();
+  if (inp.any) startRun();
+
+  _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+
+  if (state.crashT > 0) {
+    state.crashT -= dt;
+    state.speed *= Math.max(0, 1 - 3.2 * dt);
+    state.pos.x += _fwd.x * state.speed * dt;
+    state.pos.z += _fwd.z * state.speed * dt;
+    const hc = groundHeight(state.pos.x, state.pos.z);
+    state.pos.y += (hc - state.pos.y) * Math.min(1, 12 * dt);
+    if (state.crashT <= 0) respawn();
+    return;
+  }
+
+  const onTrack = Math.abs(state.pos.z - centerZ(state.pos.x)) < TRACK_HALF + 1.0;
+
+  if (state.grounded) {
+    const maxSpd = MAX_SPEED * (onTrack ? 1 : 0.6);
+    let a = 0;
+    if (inp.gas) a += onTrack ? 15 : 7;
+    if (inp.brake) a -= onTrack ? 22 : 15;
+    state.speed += a * dt;
+
+    const resist = state.speed * Math.abs(state.speed) * 0.0018 + Math.sign(state.speed) * 0.9;
+    state.speed -= resist * dt * (inp.gas || inp.brake ? 0.4 : 1);
+
+    if (state.speed > maxSpd) state.speed += (maxSpd - state.speed) * Math.min(1, 3 * dt);
+    if (state.speed < -7) state.speed = -7;
+    if (Math.abs(state.speed) < 0.35 && !inp.gas && !inp.brake) state.speed = 0;
+
+    const spd = Math.abs(state.speed);
+    const agility = (2.6 - 1.8 * Math.min(1, spd / MAX_SPEED)) * Math.min(1, 0.4 + spd / 7);
+    if (spd > 0.3) state.yaw += inp.steer * agility * Math.sign(state.speed) * dt;
+    state.steer += (inp.steer - state.steer) * Math.min(1, 10 * dt);
+
+    _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+    state.pos.x += _fwd.x * state.speed * dt;
+    state.pos.z += _fwd.z * state.speed * dt;
+
+    const h = groundHeight(state.pos.x, state.pos.z);
+    const ballistic = state.pos.y + state.vy * dt - 0.5 * G * dt * dt;
+
+    if (ballistic > h + 0.06) {
+      state.grounded = false;
+      state.pos.y = ballistic;
+      state.vy -= G * dt;
+      state.airT = 0;
+      state.pitchVel = 0;
+    } else {
+      const climb = (h - state.pos.y) / dt;
+      state.pos.y = h;
+      state.vy = Math.max(-22, Math.min(18, climb));
+    }
+
+    safeTimer += dt;
+    if (safeTimer > 0.35 && onTrack && Math.abs(state.speed) > 3) {
+      safeTimer = 0;
+      lastSafe.copy(state.pos);
+    }
+  } else {
+    state.yaw += inp.steer * 0.9 * dt;
+
+    const pitchIn = (inp.gas ? 1 : 0) - (inp.brake ? 1 : 0);
+    state.pitchVel += pitchIn * 9 * dt;
+    state.pitchVel *= 1 - 1.2 * dt;
+    state.pitchVel = Math.max(-5.5, Math.min(5.5, state.pitchVel));
+    state.pitch += state.pitchVel * dt;
+
+    _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+    state.pos.x += _fwd.x * state.speed * dt;
+    state.pos.z += _fwd.z * state.speed * dt;
+
+    state.vy -= G * dt;
+    state.pos.y += state.vy * dt;
+    state.airT += dt;
+
+    const h = groundHeight(state.pos.x, state.pos.z);
+    if (state.pos.y <= h) land(h);
+  }
+
+  if (state.pos.x < -55) {
+    state.pos.x = -55;
+    state.speed = Math.max(0, state.speed);
+  }
+
+  if (started && !finished && state.pos.x >= FINISH_X) finishRun();
+}
+
+const _n = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function updateBikeVisual(dt) {
+  bikeRoot.position.copy(state.pos);
+
+  groundNormal(state.pos.x, state.pos.z, _n);
+  if (!state.grounded) _n.lerp(WORLD_UP, 1 - Math.exp(-2.5 * dt)).normalize();
+
+  _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+  _fwd.addScaledVector(_n, -_fwd.dot(_n)).normalize();
+  _right.crossVectors(_fwd, _n).normalize();
+  _up.crossVectors(_right, _fwd).normalize();
+  _m.makeBasis(_fwd, _up, _right);
+  bikeRoot.quaternion.setFromRotationMatrix(_m);
+
+  const targetLean = state.steer * 0.30 * Math.min(1, Math.abs(state.speed) / 16);
+  state.lean += (targetLean - state.lean) * (1 - Math.exp(-9 * dt));
+
+  const targetPitch = state.grounded ? 0 : state.pitch;
+  const k = 1 - Math.exp(-(state.grounded ? 16 : 50) * dt);
+  pitchVis += (targetPitch - pitchVis) * k;
+
+  let roll = state.lean;
+  if (state.crashT > 0) roll += Math.min(1, (1.3 - state.crashT) / 0.3) * 1.5;
+  bikeTilt.rotation.x = roll;
+  pitchGroup.rotation.z = pitchVis;
+
+  state.susp *= Math.exp(-6 * dt);
+  bikeModel.position.y = -state.susp * 0.18;
+
+  const spin = (state.speed * dt) / 0.36;
+  parts.frontWheel.rotation.z -= spin;
+  parts.rearWheel.rotation.z -= spin;
+  parts.steer.rotation.y = -state.steer * 0.15;
+
+  rider.root.rotation.z = -0.02 - Math.abs(state.speed) * 0.0012 + state.susp * 0.1;
+  rider.root.position.y = state.susp * 0.05;
+}
+
+const camPos = new THREE.Vector3();
+const camLook = new THREE.Vector3();
+const _camTarget = new THREE.Vector3();
+const _lookTarget = new THREE.Vector3();
+
+function updateCamera(dt, snap) {
+  const spd = Math.abs(state.speed);
+  _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+
+  const dist = 6.4 + Math.min(3.4, spd * 0.1);
+  const height = 2.7 + (state.grounded ? 0 : 0.5);
+
+  _camTarget.copy(state.pos).addScaledVector(_fwd, -dist);
+  _camTarget.y = state.pos.y + height;
+  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.6;
+  if (_camTarget.y < minY) _camTarget.y = minY;
+
+  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.2);
+  _lookTarget.y = state.pos.y + 1.2;
+
+  if (snap) {
+    camPos.copy(_camTarget);
+    camLook.copy(_lookTarget);
+  } else {
+    camPos.lerp(_camTarget, 1 - Math.exp(-7 * dt));
+    camLook.lerp(_lookTarget, 1 - Math.exp(-11 * dt));
+  }
+
+  camera.position.copy(camPos);
+  if (shake > 0.001) {
+    camera.position.x += (Math.random() - 0.5) * shake;
+    camera.position.y += (Math.random() - 0.5) * shake;
+    shake *= Math.exp(-9 * dt);
+  }
+  camera.lookAt(camLook);
+  camera.rotation.z += state.lean * 0.05;
+
+  const targetFov = 62 + Math.min(16, spd * 0.45);
+  camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
+  camera.updateProjectionMatrix();
+
+  sky.position.copy(camera.position);
+}
+
+function updateSun() {
+  sun.position.set(state.pos.x + 38, state.pos.y + 74, state.pos.z + 26);
+  sun.target.position.copy(state.pos);
+  sun.target.updateMatrixWorld();
+}
+
+function updateHud(dt) {
+  hudTimer += dt;
+  if (hudTimer < 0.06) return;
+  hudTimer = 0;
+  ui.time.textContent = fmt(runTime);
+  ui.speed.textContent = String(Math.round(Math.abs(state.speed) * 3.6));
+  ui.points.textContent = String(points);
+  ui.crashes.textContent = String(crashes);
+  const b = bestTime();
+  ui.best.textContent = b === null ? '\u2014' : fmt(b);
+  if (!state.grounded && state.airT > 0.12) {
+    ui.air.style.opacity = '1';
+    ui.air.textContent = 'AIR ' + fmt(state.airT);
+  } else {
+    ui.air.style.opacity = '0';
+  }
+}
+
+window.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'KeyR') reset();
+  if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
+  startRun();
+});
+window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+const btnStart = $('btnStart');
+if (btnStart) btnStart.addEventListener('click', () => { startRun(); canvas.focus(); });
+const btnAgain = $('btnAgain');
+if (btnAgain) btnAgain.addEventListener('click', () => reset());
+
+const touchRoot = $('touch');
+if (touchRoot) {
+  const bind = (el) => {
+    const key = el.getAttribute('data-k');
+    const onStart = (e) => { e.preventDefault(); touch[key] = true; startRun(); };
+    const onEnd = (e) => { e.preventDefault(); touch[key] = false; };
+    el.addEventListener('pointerdown', onStart);
+    el.addEventListener('pointerup', onEnd);
+    el.addEventListener('pointercancel', onEnd);
+    el.addEventListener('pointerleave', onEnd);
+  };
+  const nodes = touchRoot.querySelectorAll('button');
+  for (let i = 0; i < nodes.length; i++) bind(nodes[i]);
+}
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+updateCamera(0.016, true);
+updateSun();
+
+let lastTime = performance.now();
+let acc = 0;
+
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  acc += dt;
+  let guard = 0;
+  while (acc >= STEP && guard < 20) {
+    physics(STEP);
+    acc -= STEP;
+    guard++;
+  }
+  if (guard >= 20) acc = 0;
+
+  if (started && !finished) runTime += dt;
+
+  updateBikeVisual(dt);
+  updateCamera(dt, false);
+  updateSun();
+  updateHud(dt);
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+requestAnimationFrame(frame);
