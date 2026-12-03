@@ -46,11 +46,15 @@ export function groundHeight(x, z) {
   const s = z - centerZ(x);
   let h = 1.3 * Math.sin(x * 0.016) + 0.8 * Math.sin(x * 0.041 + 2.0);
   h += featureHeight(x);
-  h += 0.011 * s * s;
+  // Woelbung nur innerhalb der Strecke - unbegrenzt ergab das riesige
+  // Canyon-Waende direkt neben dem Kurs.
+  h += 0.010 * Math.min(s * s, TRACK_HALF * TRACK_HALF);
   const off = Math.abs(s) - TRACK_HALF;
   if (off > 0) {
-    h += Math.min(off * 0.28, 7);
-    h += Math.sin(x * 0.35 + z * 0.2) * 0.4 * Math.min(1, off * 0.08);
+    // Sanfte Haenge statt Canyon-Waende
+    h += Math.min(off * 0.16, 3.6);
+    h += Math.sin(x * 0.35 + z * 0.2) * 0.35 * Math.min(1, off * 0.08);
+    h += Math.sin(x * 0.055 + 1.3) * Math.sin(z * 0.045) * Math.min(3.2, off * 0.10);
   }
   return h;
 }
@@ -80,7 +84,7 @@ function dirtTexture() {
   const g = c.getContext('2d');
   g.fillStyle = '#8a6a45';
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 5200; i++) {
+  for (let i = 0; i < 4200; i++) {
     const x = Math.random() * 256, y = Math.random() * 256;
     const r = 0.5 + Math.random() * 1.9;
     const v = Math.random();
@@ -92,6 +96,7 @@ function dirtTexture() {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
   return t;
 }
 
@@ -133,25 +138,34 @@ function bannerTexture(text, bg) {
   return t;
 }
 
-function buildRibbon(offset, halfWidth, yOff, material) {
+// Die Flaeche folgt dem Gelaende in der Breite (mehrere Stuetzpunkte).
+// Mit nur zwei Randpunkten spannte sie sich als flaches Dach ueber die
+// gewoelbte Strecke - Fahrer und Bike lagen dadurch sichtbar darunter.
+function buildRibbon(offset, halfWidth, yOff, material, sub) {
+  const cols = (sub || 8) + 1;
   const xs = [];
   for (let x = -30; x <= FINISH_X + 60; x += 2) xs.push(x);
-  const positions = new Float32Array(xs.length * 2 * 3);
-  const uvs = new Float32Array(xs.length * 2 * 2);
+  const positions = new Float32Array(xs.length * cols * 3);
+  const uvs = new Float32Array(xs.length * cols * 2);
   let p = 0, u = 0;
   for (let i = 0; i < xs.length; i++) {
     const x = xs[i];
     const cz = centerZ(x) + offset;
-    const zL = cz - halfWidth, zR = cz + halfWidth;
-    positions[p++] = x; positions[p++] = groundHeight(x, zL) + yOff; positions[p++] = zL;
-    positions[p++] = x; positions[p++] = groundHeight(x, zR) + yOff; positions[p++] = zR;
-    uvs[u++] = x / 5; uvs[u++] = zL / 5;
-    uvs[u++] = x / 5; uvs[u++] = zR / 5;
+    for (let j = 0; j < cols; j++) {
+      const z = cz - halfWidth + (j / (cols - 1)) * halfWidth * 2;
+      positions[p++] = x; positions[p++] = groundHeight(x, z) + yOff; positions[p++] = z;
+      uvs[u++] = x / 5; uvs[u++] = z / 5;
+    }
   }
   const idx = [];
   for (let i = 0; i < xs.length - 1; i++) {
-    const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
-    idx.push(a, b, c, b, d, c);
+    for (let j = 0; j < cols - 1; j++) {
+      const a = i * cols + j;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -168,11 +182,11 @@ function gate(scene, x, texture, width, height) {
   const dzdx = (centerZ(x + 1) - centerZ(x - 1)) / 2;
   const yaw = Math.atan2(1, dzdx);
   const ground = groundHeight(x, cz);
-
   const bannerMat = new THREE.MeshStandardMaterial({ map: texture, side: THREE.DoubleSide, roughness: 0.9 });
   const banner = new THREE.Mesh(new THREE.PlaneGeometry(width, height), bannerMat);
   banner.position.set(x, ground + 4.6, cz);
-  banner.rotation.y = yaw;
+  // Die Plane schaut sonst vom Fahrer weg - dadurch war das Logo gespiegelt.
+  banner.rotation.y = yaw + Math.PI;
   banner.castShadow = true;
   scene.add(banner);
 
@@ -193,8 +207,8 @@ function gate(scene, x, texture, width, height) {
 export function buildTrack(scene) {
   const dirt = dirtTexture();
 
-  const X0 = -70, X1 = FINISH_X + 170, DX = 4;
-  const Z0 = -150, Z1 = 150, DZ = 4;
+  const X0 = -80, X1 = FINISH_X + 180, DX = 5;
+  const Z0 = -230, Z1 = 230, DZ = 6;
   const nx = Math.round((X1 - X0) / DX) + 1;
   const nz = Math.round((Z1 - Z0) / DZ) + 1;
 
@@ -236,29 +250,30 @@ export function buildTrack(scene) {
   scene.add(ground);
 
   const trackMat = new THREE.MeshStandardMaterial({
-    map: dirt.clone(), color: 0xd9b489, roughness: 0.95, metalness: 0,
+    map: dirt.clone(), color: 0xdcc09a, roughness: 0.95, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   trackMat.map.repeat.set(1, 1);
-  scene.add(buildRibbon(0, TRACK_HALF - 0.4, 0.06, trackMat));
+  scene.add(buildRibbon(0, TRACK_HALF - 0.4, 0.06, trackMat, 10));
 
   const rutMat = new THREE.MeshStandardMaterial({
     color: 0x5c452c, roughness: 1, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
-  scene.add(buildRibbon(-3.6, 0.45, 0.09, rutMat));
-  scene.add(buildRibbon(3.4, 0.45, 0.09, rutMat));
+  scene.add(buildRibbon(-3.6, 0.45, 0.09, rutMat, 2));
+  scene.add(buildRibbon(3.4, 0.45, 0.09, rutMat, 2));
 
-  gate(scene, 0, bannerTexture('MXFlow', '#e0311f'), 17, 2.6);
+  gate(scene, 0, bannerTexture('MXFLOW', '#e0311f'), 17, 2.6);
   gate(scene, FINISH_X, checkerTexture(), 19, 2.2);
 
   const rand = mulberry32(0x4d58466c);
+  const m4 = new THREE.Matrix4();
 
+  // ---------------------------------------------------------------- Reifenstapel
   const tyreGeo = new THREE.CylinderGeometry(0.62, 0.62, 0.34, 12);
   const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.95 });
-  const tyreCount = 96;
+  const tyreCount = 80;
   const tyres = new THREE.InstancedMesh(tyreGeo, tyreMat, tyreCount);
-  const m4 = new THREE.Matrix4();
   for (let i = 0; i < tyreCount; i++) {
     const x = 20 + (i / tyreCount) * (FINISH_X + 40);
     const side = i % 2 === 0 ? 1 : -1;
@@ -271,6 +286,7 @@ export function buildTrack(scene) {
   tyres.receiveShadow = true;
   scene.add(tyres);
 
+  // ---------------------------------------------------------------- Baeume
   const treeGeo = new THREE.ConeGeometry(2.1, 6.2, 6);
   const treeMat = new THREE.MeshStandardMaterial({ color: 0x2c5734, roughness: 0.95, flatShading: true });
   const trunkGeo = new THREE.CylinderGeometry(0.26, 0.34, 1.8, 6);
@@ -281,7 +297,7 @@ export function buildTrack(scene) {
   for (let i = 0; i < treeCount; i++) {
     const x = -40 + rand() * (FINISH_X + 120);
     const side = rand() < 0.5 ? 1 : -1;
-    const z = centerZ(x) + side * (TRACK_HALF + 9 + rand() * 34);
+    const z = centerZ(x) + side * (TRACK_HALF + 10 + rand() * 30);
     const y = groundHeight(x, z);
     const s = 0.7 + rand() * 0.8;
     m4.makeScale(s, s, s);
@@ -296,21 +312,50 @@ export function buildTrack(scene) {
   scene.add(trees);
   scene.add(trunks);
 
+  // ---------------------------------------------------------------- Fahnen (instanced)
   const flagMat = new THREE.MeshStandardMaterial({ color: 0xe0311f, roughness: 0.8, side: THREE.DoubleSide });
   const poleMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.6 });
-  for (let i = 0; i < 12; i++) {
+  const flagCount = 12;
+  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 6), poleMat, flagCount);
+  const flags = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.1, 0.7), flagMat, flagCount);
+  const q = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const sc = new THREE.Vector3(1, 1, 1);
+  for (let i = 0; i < flagCount; i++) {
     const x = 40 + i * 72;
     const side = i % 2 === 0 ? 1 : -1;
     const z = centerZ(x) + side * (TRACK_HALF + 2.6);
     const y = groundHeight(x, z);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 6), poleMat);
-    pole.position.set(x, y + 1.7, z);
-    scene.add(pole);
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), flagMat);
-    flag.position.set(x + 0.55, y + 3.0, z);
-    flag.rotation.y = 0.5 * side;
-    scene.add(flag);
+    m4.makeTranslation(x, y + 1.7, z);
+    poles.setMatrixAt(i, m4);
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.5 * side);
+    v.set(x + 0.55, y + 3.0, z);
+    m4.compose(v, q, sc);
+    flags.setMatrixAt(i, m4);
   }
+  scene.add(poles);
+  scene.add(flags);
+
+  // ---------------------------------------------------------------- Ferne Berge
+  const mountainMat = new THREE.MeshStandardMaterial({ color: 0x93a9c0, roughness: 1, flatShading: true, fog: false });
+  const mountainCount = 26;
+  const mountains = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 5), mountainMat, mountainCount);
+  for (let i = 0; i < mountainCount; i++) {
+    const a = (i / mountainCount) * Math.PI * 2 + rand() * 0.12;
+    const rad = 470 + rand() * 220;
+    const mx = 430 + Math.cos(a) * rad;
+    const mz = Math.sin(a) * rad;
+    const h = 90 + rand() * 130;
+    const w = 110 + rand() * 120;
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * Math.PI);
+    v.set(mx, h * 0.5 - 18, mz);
+    sc.set(w, h, w);
+    m4.compose(v, q, sc);
+    mountains.setMatrixAt(i, m4);
+  }
+  mountains.castShadow = false;
+  mountains.receiveShadow = false;
+  scene.add(mountains);
 
   return { ground, dirt };
 }
