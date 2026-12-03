@@ -28,12 +28,25 @@ export function buildBike() {
   const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.8, 8), dark);
   fork.position.set(0.2, -0.32, 0); fork.rotation.z = -0.34; steer.add(fork);
 
-  return { root, body, steer, frontWheel, rearWheel };
+  // Dieses Modell schaut nach +X, das echte Modell wird im Spiel um 180 Grad
+  // gedreht - die Raeder drehen sich deshalb andersherum (dir -1).
+  return {
+    root, steer,
+    wheels: [{ node: rearWheel, dir: -1 }, { node: frontWheel, dir: -1 }],
+  };
+}
+
+// Dreht beide Raeder um die Achse (Radstand-Richtung Z).
+export function spinWheels(bike, radians) {
+  for (let i = 0; i < bike.wheels.length; i++) {
+    const w = bike.wheels[i];
+    w.node.rotation.z += radians * w.dir;
+  }
 }
 
 // ---------------------------------------------------------------- echtes Modell
-export function loadBikeModel(parent, fallbackRoot, url, options) {
-  const o = Object.assign({ length: 2.15, rotateY: Math.PI, yaw: 0, onLoad: null, onFail: null }, options || {});
+export function loadBikeModel(bike, parent, url, options) {
+  const o = Object.assign({ length: 2.15, rotateY: Math.PI, onLoad: null, onFail: null }, options || {});
   const loader = new GLTFLoader();
   const draco = new DRACOLoader();
   draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
@@ -41,17 +54,20 @@ export function loadBikeModel(parent, fallbackRoot, url, options) {
 
   loader.load(url, (gltf) => {
     const model = gltf.scene;
+    const wheels = [];
     model.traverse((n) => {
       if (n.isMesh) {
         n.castShadow = true;
         n.receiveShadow = true;
         if (n.material) n.material.side = THREE.FrontSide;
       }
+      // Raddrillinge sind eigene Knoten im GLB (Pivot in der Nabenmitte)
+      if (n.name === 'wheel-front' || n.name === 'wheel-rear') wheels.push({ node: n, dir: 1 });
     });
 
     const wrap = new THREE.Group();
     wrap.add(model);
-    model.rotation.y = o.rotateY + o.yaw;
+    model.rotation.y = o.rotateY;
     wrap.updateMatrixWorld(true);
 
     let bb = new THREE.Box3().setFromObject(wrap);
@@ -66,7 +82,11 @@ export function loadBikeModel(parent, fallbackRoot, url, options) {
     model.position.y -= bb.min.y;
 
     parent.add(wrap);
-    if (fallbackRoot) fallbackRoot.visible = false;
+    if (bike) {
+      if (bike.root && bike.root.parent === parent) parent.remove(bike.root);
+      bike.wheels = wheels;
+      bike.steer = null;
+    }
     if (o.onLoad) o.onLoad();
   }, undefined, (err) => {
     console.warn('[MXFlow] Bike-Modell nicht geladen', err);
