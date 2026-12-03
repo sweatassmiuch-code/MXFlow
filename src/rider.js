@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 
+// ---------------------------------------------------------------- Materialien
 const red = new THREE.MeshStandardMaterial({ color: 0xd22a1e, roughness: 0.55, metalness: 0.05 });
-const redDeep = new THREE.MeshStandardMaterial({ color: 0xa01d14, roughness: 0.6, metalness: 0.05 });
-const black = new THREE.MeshStandardMaterial({ color: 0x16171a, roughness: 0.7, metalness: 0.05 });
-const blackSoft = new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 0.85 });
+const redDeep = new THREE.MeshStandardMaterial({ color: 0x9e1c13, roughness: 0.6, metalness: 0.05 });
+const black = new THREE.MeshStandardMaterial({ color: 0x16171a, roughness: 0.72, metalness: 0.05 });
+const blackSoft = new THREE.MeshStandardMaterial({ color: 0x26282d, roughness: 0.85 });
 const white = new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.45, metalness: 0.05 });
-const visorMat = new THREE.MeshStandardMaterial({ color: 0x090a0c, roughness: 0.12, metalness: 0.7 });
-const helmetMat = new THREE.MeshStandardMaterial({ color: 0xd22a1e, roughness: 0.35, metalness: 0.12, flatShading: true });
+const visorMat = new THREE.MeshStandardMaterial({ color: 0x08090b, roughness: 0.1, metalness: 0.7 });
+const helmetMat = new THREE.MeshStandardMaterial({ color: 0xd22a1e, roughness: 0.32, metalness: 0.12, flatShading: true });
 
 const UP = new THREE.Vector3(0, 1, 0);
 const _a = new THREE.Vector3();
@@ -44,67 +45,75 @@ function boltGeometry() {
   return new THREE.ShapeGeometry(s);
 }
 
+// Sitzender Fahrer. Ursprung = Bodenkontakt (y = 0), damit die Figur
+// zusammen mit dem Bike auf der Strecke sitzt und niemals darunter liegt.
 export function buildRider() {
   const root = new THREE.Group();
   const figure = new THREE.Group();
   root.add(figure);
 
-  figure.add(box(0.30, 0.24, 0.40, black, -0.14, 1.10, 0));
-  figure.add(box(0.31, 0.08, 0.42, red, -0.14, 1.20, 0));
+  // ---------------------------------------------------------------- Becken
+  figure.add(box(0.27, 0.20, 0.30, black, -0.16, 0.98, 0));
+  figure.add(box(0.28, 0.06, 0.31, red, -0.16, 1.07, 0));
 
+  // ---------------------------------------------------------------- Torso
   const torso = new THREE.Group();
-  torso.position.set(-0.06, 1.26, 0);
-  torso.rotation.z = -0.32;
+  torso.position.set(-0.10, 1.05, 0);
+  torso.rotation.z = -0.42;
   figure.add(torso);
 
-  torso.add(box(0.34, 0.54, 0.42, black, 0, 0.26, 0));
-  torso.add(box(0.36, 0.16, 0.44, red, 0, 0.46, 0));
-  torso.add(box(0.36, 0.10, 0.44, redDeep, 0, 0.09, 0));
-  torso.add(box(0.355, 0.28, 0.02, red, 0, 0.28, 0.212));
-  torso.add(box(0.355, 0.28, 0.02, red, 0, 0.28, -0.212));
+  torso.add(box(0.30, 0.40, 0.30, black, 0.05, 0.19, 0));
+  torso.add(box(0.315, 0.13, 0.315, red, 0.05, 0.34, 0));
+  torso.add(box(0.315, 0.08, 0.315, redDeep, 0.05, 0.04, 0));
+  torso.add(box(0.31, 0.22, 0.02, red, 0.05, 0.19, 0.155));
+  torso.add(box(0.31, 0.22, 0.02, red, 0.05, 0.19, -0.155));
 
   const boltGeo = boltGeometry();
   const boltFront = new THREE.Mesh(boltGeo, white);
   boltFront.rotation.y = Math.PI / 2;
-  boltFront.position.set(0.176, 0.28, 0);
-  boltFront.scale.setScalar(0.62);
+  boltFront.position.set(0.205, 0.19, 0);
+  boltFront.scale.setScalar(0.5);
   torso.add(boltFront);
 
   const boltBack = new THREE.Mesh(boltGeo, white);
   boltBack.rotation.y = -Math.PI / 2;
-  boltBack.position.set(-0.176, 0.28, 0);
-  boltBack.scale.setScalar(0.62);
+  boltBack.position.set(-0.105, 0.19, 0);
+  boltBack.scale.setScalar(0.5);
   torso.add(boltBack);
 
+  // ---------------------------------------------------------------- Kopf
   const head = new THREE.Group();
-  head.position.set(0.02, 0.60, 0);
+  head.position.set(0.15, 0.47, 0);
   torso.add(head);
 
-  const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(0.185, 1), helmetMat);
-  shell.scale.set(1.0, 0.97, 0.94);
+  const shell = new THREE.Mesh(new THREE.IcosahedronGeometry(0.148, 1), helmetMat);
+  shell.scale.set(1.03, 0.99, 0.94);
   shell.castShadow = true;
   head.add(shell);
-  head.add(box(0.10, 0.13, 0.27, visorMat, 0.145, -0.01, 0));
-  head.add(box(0.14, 0.09, 0.24, helmetMat, 0.13, -0.13, 0));
-  const peak = box(0.17, 0.035, 0.28, helmetMat, 0.18, 0.12, 0);
+
+  head.add(box(0.09, 0.11, 0.215, visorMat, 0.118, 0.005, 0));
+  head.add(box(0.115, 0.075, 0.195, helmetMat, 0.105, -0.10, 0));
+  const peak = box(0.14, 0.03, 0.225, helmetMat, 0.145, 0.10, 0);
   peak.rotation.z = 0.22;
   head.add(peak);
-  head.add(box(0.03, 0.05, 0.19, white, 0.0, 0.17, 0));
+  head.add(box(0.045, 0.04, 0.16, white, 0.025, 0.132, 0));
 
-  figure.add(tube(-0.02, 1.52, 0.16, 0.0, 1.62, 0.04, 0.07, black, 6));
+  // ---------------------------------------------------------------- Arme (Haende am Lenker)
+  for (const s of [1, -1]) {
+    figure.add(tube(0.02, 1.38, 0.13 * s, 0.14, 1.25, 0.22 * s, 0.064, black));
+    figure.add(box(0.11, 0.11, 0.10, redDeep, 0.15, 1.24, 0.225 * s));
+    figure.add(tube(0.16, 1.23, 0.23 * s, 0.32, 1.15, 0.30 * s, 0.052, red));
+    figure.add(box(0.10, 0.10, 0.09, blackSoft, 0.35, 1.14, 0.315 * s));
+    figure.add(box(0.06, 0.055, 0.13, blackSoft, 0.35, 1.14, 0.315 * s));
+  }
 
-  for (let i = 0; i < 2; i++) {
-    const s = i === 0 ? 1 : -1;
-    figure.add(tube(-0.02, 1.54, 0.16 * s, 0.30, 1.36, 0.30 * s, 0.085, black));
-    figure.add(box(0.14, 0.14, 0.12, blackSoft, 0.30, 1.36, 0.30 * s));
-    figure.add(tube(0.30, 1.36, 0.30 * s, 0.60, 1.24, 0.33 * s, 0.07, red));
-    figure.add(box(0.13, 0.11, 0.11, blackSoft, 0.62, 1.23, 0.33 * s));
-
-    figure.add(tube(-0.10, 1.06, 0.15 * s, 0.26, 0.80, 0.24 * s, 0.10, black));
-    figure.add(box(0.17, 0.17, 0.17, red, 0.27, 0.79, 0.24 * s));
-    figure.add(tube(0.27, 0.78, 0.24 * s, -0.02, 0.52, 0.26 * s, 0.075, black));
-    figure.add(box(0.36, 0.17, 0.17, white, 0.06, 0.47, 0.26 * s));
-    figure.add(box(0.38, 0.05, 0.18, black, 0.06, 0.40, 0.26 * s));
+  // ---------------------------------------------------------------- Beine (aussen am Bike vorbei, Fuesse auf den Rasten)
+  for (const s of [1, -1]) {
+    figure.add(tube(-0.13, 0.93, 0.15 * s, 0.03, 0.74, 0.26 * s, 0.088, black));
+    figure.add(box(0.15, 0.14, 0.15, red, 0.03, 0.73, 0.265 * s));
+    figure.add(tube(0.03, 0.71, 0.26 * s, -0.09, 0.46, 0.235 * s, 0.072, black));
+    figure.add(box(0.27, 0.13, 0.14, white, -0.10, 0.42, 0.23 * s));
+    figure.add(box(0.29, 0.04, 0.15, black, -0.10, 0.355, 0.23 * s));
   }
 
   root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
