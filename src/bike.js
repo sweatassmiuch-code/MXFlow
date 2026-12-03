@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 // ---------------------------------------------------------------- Materialien
 const plasticRed = new THREE.MeshStandardMaterial({ color: 0xd42a1c, roughness: 0.42, metalness: 0.06 });
@@ -233,6 +234,10 @@ export function loadBikeGLB(parent, proceduralRoot, url, options) {
   const opts = options || {};
   const yaw = opts.yaw || 0;
   const loader = new GLTFLoader();
+  // Erlaubt auch komprimierte GLBs (Draco).
+  const draco = new DRACOLoader();
+  draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
+  loader.setDRACOLoader(draco);
   loader.load(
     url,
     (gltf) => {
