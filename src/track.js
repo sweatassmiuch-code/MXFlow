@@ -20,36 +20,70 @@ function bump(x, s, up, top, down, h) {
   return h * (1 - sstep((x - x2) / down));
 }
 
+// Absatz: Rampe hinauf, Plateau, dann senkrechter Absturz (Step-down)
+function stepDown(x, s, h) {
+  const up = 8, top = 7, down = 2.5;
+  if (x <= s || x >= s + up + top + down) return 0;
+  if (x < s + up) return h * sstep((x - s) / up);
+  if (x < s + up + top) return h;
+  return h * (1 - (x - s - up - top) / down);
+}
+
 function whoops(x, s, len, amp, freq) {
   if (x <= s || x >= s + len) return 0;
   const env = Math.max(0, Math.min(1, (x - s) / 8, (s + len - x) / 8));
   return amp * Math.sin((x - s) * freq) * env;
 }
 
+// ---------------------------------------------------------------- Streckenlayout
 function featureHeight(x) {
   let h = 0;
-  h += bump(x, 30, 26, 18, 26, 1.7);
-  h += bump(x, 120, 16, 8, 16, 2.5);
-  h += whoops(x, 205, 65, 0.85, 1.35);
-  h += bump(x, 300, 20, 16, 20, 4.6);
-  h += bump(x, 390, 15, 2, 5, 5.2);
-  h += bump(x, 425, 14, 0, 16, 3.4);
-  h += bump(x, 500, 12, 12, 18, 3.2);
-  h += bump(x, 590, 20, 3, 6, 6.4);
-  h += bump(x, 632, 18, 0, 22, 4.2);
-  h += whoops(x, 705, 60, 0.75, 1.2);
-  h += bump(x, 800, 18, 20, 18, 4.0);
+  h += bump(x, 85, 9, 14, 11, 2.2);      // Tabletop 1
+  h += bump(x, 145, 7, 0, 3, 2.1);       // Kicker
+  h += bump(x, 166, 8, 10, 12, 2.4);     // Landung (Double)
+  h += whoops(x, 210, 55, 0.70, 1.5);    // Wellen
+  h += bump(x, 300, 16, 6, 9, 3.2);      // Step-up
+  h += bump(x, 352, 8, 2, 7, 1.7);       // Sprung in die Kurve
+  h += bump(x, 445, 10, 16, 12, 3.8);    // grosser Tabletop
+  h += bump(x, 520, 6, 0, 3, 1.9);       // kleiner Kicker
+  h += bump(x, 538, 7, 9, 11, 2.0);      // Landung
+  h += whoops(x, 575, 60, 0.55, 1.25);   // Rhythmus-Wellen
+  h += stepDown(x, 672, 3.2);            // Step-down
+  h += bump(x, 745, 10, 2, 5, 3.4);      // Ski-Jump
+  h += bump(x, 835, 10, 10, 12, 2.6);    // Zielsprung
   return h;
+}
+
+function curveEnv(x, a, b) {
+  if (x <= a || x >= b) return 0;
+  const t = (x - a) / (b - a);
+  return Math.sin(t * Math.PI);
+}
+
+// Kurven mit Steilwand (Berm)
+function bermStrength(x) {
+  return Math.max(curveEnv(x, 348, 438), curveEnv(x, 610, 668));
 }
 
 export function groundHeight(x, z) {
   const s = z - centerZ(x);
-  let h = 1.3 * Math.sin(x * 0.016) + 0.8 * Math.sin(x * 0.041 + 2.0);
+  let h = 1.1 * Math.sin(x * 0.016) + 0.7 * Math.sin(x * 0.041 + 2.0);
   h += featureHeight(x);
   // Woelbung nur innerhalb der Strecke - unbegrenzt ergab das riesige
   // Canyon-Waende direkt neben dem Kurs.
-  h += 0.010 * Math.min(s * s, TRACK_HALF * TRACK_HALF);
-  const off = Math.abs(s) - TRACK_HALF;
+  h += 0.008 * Math.min(s * s, TRACK_HALF * TRACK_HALF);
+
+  const absS = Math.abs(s);
+  const bank = bermStrength(x);
+  if (bank > 0) {
+    const edge = TRACK_HALF - 5.0;
+    if (absS > edge) {
+      const t = Math.min(1, (absS - edge) / 5.0);
+      h += t * t * 2.8 * bank;
+    }
+  }
+
+  const off = absS - TRACK_HALF;
   if (off > 0) {
     // Sanfte Haenge statt Canyon-Waende
     h += Math.min(off * 0.16, 3.6);
@@ -177,6 +211,42 @@ function buildRibbon(offset, halfWidth, yOff, material, sub) {
   return m;
 }
 
+function startLine(scene, x, depth, material) {
+  const cz = centerZ(x);
+  const geo = new THREE.PlaneGeometry(TRACK_HALF * 2 - 1.5, depth);
+  const line = new THREE.Mesh(geo, material);
+  line.rotation.x = -Math.PI / 2;
+  line.position.set(x, groundHeight(x, cz) + 0.07, cz);
+  scene.add(line);
+}
+
+function edgeMarkers(scene) {
+  const red = new THREE.MeshStandardMaterial({ color: 0xe0311f, roughness: 0.7 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf2f3f5, roughness: 0.7 });
+  const geo = new THREE.CylinderGeometry(0.09, 0.09, 1.15, 6);
+  const count = 72;
+  const a = new THREE.InstancedMesh(geo, red, count);
+  const b = new THREE.InstancedMesh(geo, white, count);
+  const m4 = new THREE.Matrix4();
+  let ia = 0, ib = 0;
+  for (let i = 0; i < 36; i++) {
+    const x = 8 + i * 25;
+    for (const side of [-1, 1]) {
+      const z = centerZ(x) + side * (TRACK_HALF + 1.1);
+      const y = groundHeight(x, z);
+      m4.makeTranslation(x, y + 0.55, z);
+      if ((i + (side > 0 ? 1 : 0)) % 2 === 0) { a.setMatrixAt(ia++, m4); }
+      else { b.setMatrixAt(ib++, m4); }
+    }
+  }
+  a.count = ia;
+  b.count = ib;
+  a.castShadow = false;
+  b.castShadow = false;
+  scene.add(a);
+  scene.add(b);
+}
+
 function gate(scene, x, texture, width, height) {
   const cz = centerZ(x);
   const dzdx = (centerZ(x + 1) - centerZ(x - 1)) / 2;
@@ -265,6 +335,16 @@ export function buildTrack(scene) {
 
   gate(scene, 0, bannerTexture('MXFLOW', '#e0311f'), 17, 2.6);
   gate(scene, FINISH_X, checkerTexture(), 19, 2.2);
+
+  // Startlinie
+  const startLineMat = new THREE.MeshStandardMaterial({
+    color: 0xf4f4f4, roughness: 0.8,
+    polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
+  });
+  startLine(scene, 2.0, 1.1, startLineMat);
+
+  // Streckenbegrenzung links/rechts
+  edgeMarkers(scene);
 
   const rand = mulberry32(0x4d58466c);
   const m4 = new THREE.Matrix4();
