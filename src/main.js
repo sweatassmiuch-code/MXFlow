@@ -3,18 +3,27 @@ import { FINISH_X, TRACK_HALF, centerZ, groundHeight, groundNormal, buildTrack }
 import { buildBike, loadBikeGLB } from './bike.js';
 import { buildRider } from './rider.js';
 
-const G = 20;
-const MAX_SPEED = 33;
+// ---------------------------------------------------------------- Tuning
+const G = 26;
+const MAX_SPEED = 34;
 const STEP = 1 / 120;
 const START_X = -8;
 const BIKE_GLB = 'assets/bike.glb';
 const GLB_YAW = 0;
 const SHOW_RIDER = true;
+const RIDER_X = 0;      // Fahrer nach vorne/hinten schieben
+const RIDER_Y = 0;      // Fahrer anheben/absenken
+const CHARGE_TIME = 0.55; // Sekunden bis der Sprung voll aufgeladen ist
+const JUMP_MIN = 6.4;
+const JUMP_MAX = 15.6;
+const CRASH_ANGLE = 1.05;
+const TAU = Math.PI * 2;
 
 const $ = (id) => document.getElementById(id);
 const ui = {
   time: $('time'), best: $('best'), speed: $('speed'), points: $('points'),
   crashes: $('crashes'), air: $('airlabel'), flash: $('flash'),
+  charge: $('charge'), chargeFill: $('chargeFill'), combo: $('combo'),
   start: $('start'), finish: $('finish'),
   finishTime: $('finishTime'), finishBest: $('finishBest'),
   finishPoints: $('finishPoints'), finishNote: $('finishNote'),
@@ -96,31 +105,43 @@ scene.add(bikeRoot);
 const parts = buildBike();
 bikeModel.add(parts.root);
 
+// Der Fahrer haengt direkt an der Nick-Achse, nicht am Bike-Modell:
+// so koennen Federung, GLB-Offset oder ein Tausch des Bikes ihn nicht verschieben.
 const rider = buildRider();
 rider.root.visible = SHOW_RIDER;
-bikeModel.add(rider.root);
+pitchGroup.add(rider.root);
+rider.root.position.set(RIDER_X, RIDER_Y, 0);
 
 loadBikeGLB(bikeModel, parts.root, BIKE_GLB, { yaw: GLB_YAW });
 
 const state = {
   pos: new THREE.Vector3(START_X, 0, centerZ(START_X)),
   yaw: 0,
+  flightYaw: 0,
   speed: 0,
   vy: 0,
   grounded: true,
   pitch: 0,
   pitchVel: 0,
   airT: 0,
+  airYaw: 0,
   crashT: 0,
   lean: 0,
   steer: 0,
   susp: 0,
+  charge: 0,
+  charging: false,
+  whip: 0,
+  whipT: 0,
+  combo: 1,
+  comboT: 0,
+  noInputT: 0,
 };
 state.pos.y = groundHeight(state.pos.x, state.pos.z);
 const lastSafe = state.pos.clone();
 
 const keys = Object.create(null);
-const touch = { gas: false, brake: false, left: false, right: false };
+const touch = { gas: false, brake: false, left: false, right: false, jump: false };
 
 let started = false;
 let finished = false;
@@ -149,7 +170,7 @@ function flash(text) {
   el.className = 'flashmsg';
   el.textContent = text;
   ui.flash.appendChild(el);
-  window.setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 1500);
+  window.setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 1600);
 }
 
 function startRun() {
@@ -161,6 +182,8 @@ function startRun() {
 function finishRun() {
   if (finished) return;
   finished = true;
+  state.charging = false;
+  state.charge = 0;
   const prev = bestTime();
   let note = 'Durchgefahren \u2014 sauber! Punkte: ' + points;
   if (prev === null || runTime < prev) {
@@ -177,8 +200,12 @@ function finishRun() {
 
 function crash(reason) {
   if (state.crashT > 0) return;
-  state.crashT = 1.3;
+  state.crashT = 1.2;
   crashes++;
+  state.combo = 1;
+  state.comboT = 0;
+  state.charging = false;
+  state.charge = 0;
   flash(reason);
   state.speed *= 0.2;
   shake = 0.5;
@@ -194,6 +221,13 @@ function respawn() {
   state.grounded = true;
   state.crashT = 0;
   state.lean = 0;
+  state.whip = 0;
+  state.whipT = 0;
+  state.airYaw = 0;
+  state.airT = 0;
+  state.charge = 0;
+  state.charging = false;
+  state.yaw = state.flightYaw;
   pitchVis = 0;
 }
 
@@ -208,16 +242,25 @@ function reset() {
   state.pos.set(START_X, 0, centerZ(START_X));
   state.pos.y = groundHeight(START_X, centerZ(START_X));
   state.yaw = 0;
+  state.flightYaw = 0;
   state.speed = 0;
   state.vy = 0;
   state.grounded = true;
   state.pitch = 0;
   state.pitchVel = 0;
   state.airT = 0;
+  state.airYaw = 0;
   state.crashT = 0;
   state.lean = 0;
   state.steer = 0;
   state.susp = 0;
+  state.charge = 0;
+  state.charging = false;
+  state.whip = 0;
+  state.whipT = 0;
+  state.combo = 1;
+  state.comboT = 0;
+  state.noInputT = 0;
   lastSafe.copy(state.pos);
   if (ui.start) ui.start.classList.remove('show');
   if (ui.finish) ui.finish.classList.remove('show');
@@ -231,39 +274,79 @@ function readInput() {
   const brake = !!(keys['KeyS'] || keys['ArrowDown'] || touch.brake);
   const right = !!(keys['KeyD'] || keys['ArrowRight'] || touch.right);
   const left = !!(keys['KeyA'] || keys['ArrowLeft'] || touch.left);
-  return { gas, brake, steer: (right ? 1 : 0) - (left ? 1 : 0), any: gas || brake || right || left };
+  const jump = !!(keys['Space'] || touch.jump);
+  return {
+    gas, brake, jump,
+    steer: (right ? 1 : 0) - (left ? 1 : 0),
+    any: gas || brake || right || left || jump,
+  };
+}
+
+function takeOff(power) {
+  state.grounded = false;
+  state.vy = power + Math.max(0, state.vy) * 0.5;
+  state.pos.y += 0.02;
+  state.flightYaw = state.yaw;
+  state.airT = 0;
+  state.airYaw = 0;
+  state.pitchVel = 0.9;
+  state.whip = 0;
+  state.whipT = 0;
+  state.noInputT = 0;
+  state.susp = 1;
 }
 
 function land(h) {
+  const impact = Math.abs(state.vy);
+  const residual = state.pitch - Math.round(state.pitch / TAU) * TAU;
+  const flips = Math.round(Math.abs(state.pitch) / TAU);
+  const spins = Math.round(Math.abs(state.airYaw) / TAU);
+  const airT = state.airT;
+
   state.pos.y = h;
   state.grounded = true;
   state.vy = 0;
+  state.yaw = state.flightYaw;
+  state.susp = Math.min(1, 0.3 + impact * 0.03);
+  shake = Math.min(0.45, impact * 0.022);
 
-  const n = Math.atan2(Math.sin(state.pitch), Math.cos(state.pitch));
-  if (Math.abs(n) > 1.15) {
-    crash('Sturz bei der Landung');
+  if (Math.abs(residual) > CRASH_ANGLE) {
+    state.pitch = 0;
+    state.pitchVel = 0;
+    state.airT = 0;
+    pitchVis = residual;
+    crash('Sturz \u2014 schlecht gelandet');
     return;
   }
 
-  if (state.airT > 0.55) {
-    const add = 100 + Math.round(state.airT * 220);
-    points += add;
-    flash('AIR ' + fmt(state.airT) + '  +' + add);
+  let gained = 0;
+  const names = [];
+  if (airT > 0.45) gained += 80 + Math.round(airT * 200);
+  if (flips > 0) { gained += 600 * flips; names.push((flips > 1 ? flips + 'x ' : '') + 'FLIP'); }
+  if (spins > 0) { gained += 450 * spins; names.push((spins > 1 ? spins + 'x ' : '') + '360'); }
+  if (state.whipT > 0.18) { gained += 220; names.push('WHIP'); }
+  if (gained > 0 && airT > 0.45 && Math.abs(residual) < 0.3) {
+    gained = Math.round(gained * 1.35);
+    names.push('CLEAN');
   }
 
-  const flips = Math.floor((Math.abs(state.pitch) + 0.6) / (Math.PI * 2));
-  if (flips > 0) {
-    points += 500 * flips;
-    flash((flips > 1 ? flips + 'x ' : '') + 'FLIP  +' + 500 * flips);
+  if (gained > 0) {
+    const mult = state.combo;
+    const total = Math.round(gained * mult);
+    points += total;
+    state.combo = Math.min(5, state.combo + 0.5);
+    state.comboT = 3.5;
+    flash(names.join(' + ') + '  +' + total + (mult > 1.001 ? '  x' + mult.toFixed(1) : ''));
   }
 
   state.pitch = 0;
   state.pitchVel = 0;
-  pitchVis = n;
+  pitchVis = residual;
   state.airT = 0;
-  state.speed *= 0.94;
-  state.susp = 1;
-  shake = Math.min(0.35, Math.abs(state.vy) * 0.02 + 0.08);
+  state.airYaw = 0;
+  state.whip = 0;
+  state.whipT = 0;
+  state.speed *= 0.96;
 }
 
 function physics(dt) {
@@ -283,28 +366,53 @@ function physics(dt) {
     return;
   }
 
+  if (state.comboT > 0) {
+    state.comboT -= dt;
+    if (state.comboT <= 0) state.combo = 1;
+  }
+
+  // ---- Sprung aufladen: Leertaste halten, loslassen springt
+  if (state.grounded) {
+    if (inp.jump && !state.charging) {
+      state.charging = true;
+      state.charge = 0;
+    } else if (inp.jump) {
+      state.charge = Math.min(1, state.charge + dt / CHARGE_TIME);
+    } else if (state.charging) {
+      const power = JUMP_MIN + state.charge * (JUMP_MAX - JUMP_MIN);
+      state.charging = false;
+      state.charge = 0;
+      takeOff(power);
+      return;
+    }
+  } else if (state.charging) {
+    state.charging = false;
+    state.charge = 0;
+  }
+
   const onTrack = Math.abs(state.pos.z - centerZ(state.pos.x)) < TRACK_HALF + 1.0;
 
   if (state.grounded) {
-    const maxSpd = MAX_SPEED * (onTrack ? 1 : 0.6);
+    const maxSpd = MAX_SPEED * (onTrack ? 1 : 0.62);
     let a = 0;
-    if (inp.gas) a += onTrack ? 15 : 7;
-    if (inp.brake) a -= onTrack ? 22 : 15;
+    if (inp.gas) a += onTrack ? 16 : 8;
+    if (inp.brake) a -= onTrack ? 24 : 16;
     state.speed += a * dt;
 
-    const resist = state.speed * Math.abs(state.speed) * 0.0018 + Math.sign(state.speed) * 0.9;
-    state.speed -= resist * dt * (inp.gas || inp.brake ? 0.4 : 1);
+    const resist = state.speed * Math.abs(state.speed) * 0.0016 + Math.sign(state.speed) * 0.8;
+    state.speed -= resist * dt * (inp.gas || inp.brake ? 0.35 : 1);
 
     if (state.speed > maxSpd) state.speed += (maxSpd - state.speed) * Math.min(1, 3 * dt);
     if (state.speed < -7) state.speed = -7;
     if (Math.abs(state.speed) < 0.35 && !inp.gas && !inp.brake) state.speed = 0;
 
     const spd = Math.abs(state.speed);
-    const agility = (2.6 - 1.8 * Math.min(1, spd / MAX_SPEED)) * Math.min(1, 0.4 + spd / 7);
+    const agility = (2.8 - 1.9 * Math.min(1, spd / MAX_SPEED)) * Math.min(1, 0.4 + spd / 6);
     if (spd > 0.3) state.yaw += inp.steer * agility * Math.sign(state.speed) * dt;
     state.steer += (inp.steer - state.steer) * Math.min(1, 10 * dt);
 
     _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+    state.flightYaw = state.yaw;
     state.pos.x += _fwd.x * state.speed * dt;
     state.pos.z += _fwd.z * state.speed * dt;
 
@@ -316,11 +424,15 @@ function physics(dt) {
       state.pos.y = ballistic;
       state.vy -= G * dt;
       state.airT = 0;
+      state.airYaw = 0;
       state.pitchVel = 0;
+      state.whip = 0;
+      state.whipT = 0;
+      state.noInputT = 0;
     } else {
       const climb = (h - state.pos.y) / dt;
       state.pos.y = h;
-      state.vy = Math.max(-22, Math.min(18, climb));
+      state.vy = Math.max(-24, Math.min(20, climb));
     }
 
     safeTimer += dt;
@@ -329,15 +441,30 @@ function physics(dt) {
       lastSafe.copy(state.pos);
     }
   } else {
-    state.yaw += inp.steer * 0.9 * dt;
+    state.yaw += inp.steer * 2.6 * dt;
+    state.airYaw += inp.steer * 2.6 * dt;
 
     const pitchIn = (inp.gas ? 1 : 0) - (inp.brake ? 1 : 0);
-    state.pitchVel += pitchIn * 9 * dt;
-    state.pitchVel *= 1 - 1.2 * dt;
-    state.pitchVel = Math.max(-5.5, Math.min(5.5, state.pitchVel));
+    if (pitchIn !== 0) state.noInputT = 0; else state.noInputT += dt;
+
+    state.pitchVel += pitchIn * 12 * dt;
+    state.pitchVel *= Math.max(0, 1 - 1.6 * dt);
+    state.pitchVel = Math.max(-7, Math.min(7, state.pitchVel));
     state.pitch += state.pitchVel * dt;
 
-    _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
+    // Ohne Input richtet sich das Bike zur naechsten vollen Drehung aus.
+    if (state.noInputT > 0.35) {
+      const target = Math.round(state.pitch / TAU) * TAU;
+      state.pitch += (target - state.pitch) * Math.min(1, 2.2 * dt);
+      state.pitchVel *= Math.max(0, 1 - 3 * dt);
+    }
+
+    const whipTarget = inp.steer * 0.9;
+    state.whip += (whipTarget - state.whip) * (1 - Math.exp(-7 * dt));
+    if (Math.abs(state.whip) > 0.55) state.whipT += dt;
+    else state.whipT = 0;
+
+    _fwd.set(Math.cos(state.flightYaw), 0, Math.sin(state.flightYaw));
     state.pos.x += _fwd.x * state.speed * dt;
     state.pos.z += _fwd.z * state.speed * dt;
 
@@ -376,28 +503,34 @@ function updateBikeVisual(dt) {
   _m.makeBasis(_fwd, _up, _right);
   bikeRoot.quaternion.setFromRotationMatrix(_m);
 
-  const targetLean = state.steer * 0.30 * Math.min(1, Math.abs(state.speed) / 16);
+  const targetLean = state.grounded
+    ? state.steer * 0.30 * Math.min(1, Math.abs(state.speed) / 16)
+    : 0;
   state.lean += (targetLean - state.lean) * (1 - Math.exp(-9 * dt));
 
   const targetPitch = state.grounded ? 0 : state.pitch;
-  const k = 1 - Math.exp(-(state.grounded ? 16 : 50) * dt);
+  const k = 1 - Math.exp(-(state.grounded ? 18 : 60) * dt);
   pitchVis += (targetPitch - pitchVis) * k;
 
-  let roll = state.lean;
-  if (state.crashT > 0) roll += Math.min(1, (1.3 - state.crashT) / 0.3) * 1.5;
+  let roll = state.lean + state.whip;
+  if (state.crashT > 0) roll += Math.min(1, (1.2 - state.crashT) / 0.3) * 1.1;
   bikeTilt.rotation.x = roll;
   pitchGroup.rotation.z = pitchVis;
 
   state.susp *= Math.exp(-6 * dt);
-  bikeModel.position.y = -state.susp * 0.18;
+  // Waehrend des Ladens geht das Bike in die Federn.
+  const squat = state.charging ? state.charge * 0.10 : 0;
+  bikeModel.position.y = -state.susp * 0.16 - squat;
 
   const spin = (state.speed * dt) / 0.36;
   parts.frontWheel.rotation.z -= spin;
   parts.rearWheel.rotation.z -= spin;
   parts.steer.rotation.y = -state.steer * 0.15;
 
-  rider.root.rotation.z = -0.02 - Math.abs(state.speed) * 0.0012 + state.susp * 0.1;
-  rider.root.position.y = state.susp * 0.05;
+  // Fahrerhaltung: beim Aufladen ducken, in der Luft leicht aufrichten.
+  const crouch = state.grounded ? state.charge : 0;
+  rider.root.position.set(RIDER_X, RIDER_Y + (state.grounded ? -crouch * 0.07 : 0.02), 0);
+  rider.root.rotation.z = -0.03 - crouch * 0.20 - Math.min(0.16, Math.abs(state.speed) * 0.0024);
 }
 
 const camPos = new THREE.Vector3();
@@ -409,15 +542,15 @@ function updateCamera(dt, snap) {
   const spd = Math.abs(state.speed);
   _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
 
-  const dist = 6.4 + Math.min(3.4, spd * 0.1);
-  const height = 2.7 + (state.grounded ? 0 : 0.5);
+  const dist = 6.2 + Math.min(3.6, spd * 0.11);
+  const height = 2.6 + (state.grounded ? 0 : 0.4);
 
   _camTarget.copy(state.pos).addScaledVector(_fwd, -dist);
   _camTarget.y = state.pos.y + height;
   const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.6;
   if (_camTarget.y < minY) _camTarget.y = minY;
 
-  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.2);
+  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.4);
   _lookTarget.y = state.pos.y + 1.2;
 
   if (snap) {
@@ -460,11 +593,24 @@ function updateHud(dt) {
   ui.crashes.textContent = String(crashes);
   const b = bestTime();
   ui.best.textContent = b === null ? '\u2014' : fmt(b);
+
   if (!state.grounded && state.airT > 0.12) {
     ui.air.style.opacity = '1';
     ui.air.textContent = 'AIR ' + fmt(state.airT);
   } else {
     ui.air.style.opacity = '0';
+  }
+
+  if (ui.charge) ui.charge.style.opacity = state.charging ? '1' : '0';
+  if (ui.chargeFill) ui.chargeFill.style.width = Math.round(state.charge * 100) + '%';
+
+  if (ui.combo) {
+    if (state.combo > 1.001) {
+      ui.combo.style.opacity = '1';
+      ui.combo.textContent = 'COMBO x' + state.combo.toFixed(1);
+    } else {
+      ui.combo.style.opacity = '0';
+    }
   }
 }
 
