@@ -173,8 +173,6 @@ function bannerTexture(text, bg) {
 }
 
 // Die Flaeche folgt dem Gelaende in der Breite (mehrere Stuetzpunkte).
-// Mit nur zwei Randpunkten spannte sie sich als flaches Dach ueber die
-// gewoelbte Strecke - Fahrer und Bike lagen dadurch sichtbar darunter.
 function buildRibbon(offset, halfWidth, yOff, material, sub) {
   const cols = (sub || 8) + 1;
   const xs = [];
@@ -211,13 +209,95 @@ function buildRibbon(offset, halfWidth, yOff, material, sub) {
   return m;
 }
 
+// Startlinie: folgt dem Gelaende in der Breite, damit sie nicht als Brett
+// in der Luft haengt.
 function startLine(scene, x, depth, material) {
-  const cz = centerZ(x);
-  const geo = new THREE.PlaneGeometry(TRACK_HALF * 2 - 1.5, depth);
+  const cols = 9;
+  const half = TRACK_HALF - 0.8;
+  const xs = [x - depth / 2, x + depth / 2];
+  const positions = [];
+  const uvs = [];
+  for (let i = 0; i < 2; i++) {
+    for (let j = 0; j < cols; j++) {
+      const z = centerZ(xs[i]) - half + (j / (cols - 1)) * half * 2;
+      positions.push(xs[i], groundHeight(xs[i], z) + 0.05, z);
+      uvs.push(i, j / (cols - 1));
+    }
+  }
+  const idx = [];
+  for (let j = 0; j < cols - 1; j++) {
+    const a = j, b = j + 1, c = cols + j, d = cols + j + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
   const line = new THREE.Mesh(geo, material);
-  line.rotation.x = -Math.PI / 2;
-  line.position.set(x, groundHeight(x, cz) + 0.07, cz);
+  line.receiveShadow = true;
   scene.add(line);
+}
+
+// Strohballen an den Kurvenausgaengen
+function hayBales(scene) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0xd8bf7a, roughness: 0.95 });
+  const geo = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 10);
+  const spots = [];
+  const push = (x, side) => {
+    const z = centerZ(x) + side * (TRACK_HALF + 2.4);
+    spots.push([x, z]);
+  };
+  for (let i = 0; i < 10; i++) {
+    push(352 + i * 8, -1);
+    push(618 + i * 6, 1);
+    push(440 + i * 7, 1);
+  }
+  const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const sc = new THREE.Vector3(1, 1, 1);
+  for (let i = 0; i < spots.length; i++) {
+    const [x, z] = spots[i];
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (i % 4) * 0.2);
+    v.set(x, groundHeight(x, z) + 0.6, z);
+    m4.compose(v, q, sc);
+    mesh.setMatrixAt(i, m4);
+  }
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+}
+
+// Werbebanden seitlich der Strecke
+function sponsorBoards(scene, texA, texB) {
+  const mats = [
+    new THREE.MeshStandardMaterial({ map: texA, side: THREE.DoubleSide, roughness: 0.85 }),
+    new THREE.MeshStandardMaterial({ map: texB, side: THREE.DoubleSide, roughness: 0.85 }),
+  ];
+  const geo = new THREE.PlaneGeometry(5.2, 1.1);
+  const xs = [60, 120, 190, 260, 330, 420, 500, 590, 680, 760, 850];
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    const dzdx = (centerZ(x + 1) - centerZ(x - 1)) / 2;
+    const yaw = Math.atan2(1, dzdx);
+    const side = i % 2 === 0 ? 1 : -1;
+    const z = centerZ(x) + side * (TRACK_HALF + 3.4);
+    const board = new THREE.Mesh(geo, mats[i % 2]);
+    board.position.set(x, groundHeight(x, z) + 1.0, z);
+    board.rotation.y = yaw + Math.PI;
+    board.castShadow = true;
+    scene.add(board);
+    const postMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.8 });
+    for (const s2 of [-1, 1]) {
+      const pz = z + s2 * 0.9 * Math.sin(yaw);
+      const px = x + s2 * 0.9 * Math.cos(yaw);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.0, 6), postMat);
+      post.position.set(px, groundHeight(px, pz) + 0.5, pz);
+      scene.add(post);
+    }
+  }
 }
 
 function edgeMarkers(scene) {
@@ -336,15 +416,10 @@ export function buildTrack(scene) {
   gate(scene, 0, bannerTexture('MXFLOW', '#e0311f'), 17, 2.6);
   gate(scene, FINISH_X, checkerTexture(), 19, 2.2);
 
-  // Startlinie
-  const startLineMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f4f4, roughness: 0.8,
-    polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5,
-  });
-  startLine(scene, 2.0, 1.1, startLineMat);
-
   // Streckenbegrenzung links/rechts
   edgeMarkers(scene);
+  hayBales(scene);
+  sponsorBoards(scene, bannerTexture('REDLINE RACER', '#15171b'), bannerTexture('MOTOCROSS', '#e0311f'));
 
   const rand = mulberry32(0x4d58466c);
   const m4 = new THREE.Matrix4();
