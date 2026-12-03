@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { FINISH_X, TRACK_HALF, centerZ, groundHeight, buildTrack } from './track.js';
-import { buildBike, loadBikeModel } from './bike.js';
+import { buildBike, loadBikeModel, spinWheels } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
 
 // ---------------------------------------------------------------- Tuning
@@ -8,15 +8,17 @@ const G = 26;
 const MAX_SPEED = 39;
 const STEP = 1 / 120;
 const START_X = -20;
-const WHEELBASE = 1.7;
-const SUSP_TRAVEL = 0.30;
+const WHEELBASE = 1.7;        // Abstand der beiden Auflagepunkte
+const SUSP_TRAVEL = 0.30;     // so weit folgt das Fahrwerk dem Boden nach
+const SUSP_K = 120;           // Federhärte (visuell + Dämpfung)
+const SUSP_C = 16;
 const CHARGE_TIME = 0.5;
 const JUMP_MIN = 6.2;
 const JUMP_MAX = 16.4;
 const CRASH_ANGLE = 1.15;
 const TAU = Math.PI * 2;
 
-const BIKE_URL = 'https://mxflow-models-0uqyqm-preview.freebuff.site/bike.glb';
+const BIKE_URL = 'https://mxflow-models-0uqyqm-preview.freebuff.site/bike-v3.glb';
 const RIDER_URL = 'https://mxflow-models-0uqyqm-preview.freebuff.site/rider.glb';
 
 const $ = (id) => document.getElementById(id);
@@ -115,25 +117,25 @@ pitchGroup.add(spinGroup);
 spinGroup.add(bikeModel);
 scene.add(bikeRoot);
 
-const parts = buildBike();
-bikeModel.add(parts.root);
+const bike = buildBike();
+bikeModel.add(bike.root);
 
-const riderRig = buildRider();
-spinGroup.add(riderRig.root);
+const fallbackRider = buildRider();
+spinGroup.add(fallbackRider.root);
 
 let bikeLoaded = false;
 let riderLoaded = false;
 function modelReady() {
   if (ui.load && bikeLoaded && riderLoaded) ui.load.classList.remove('show');
 }
-loadBikeModel(bikeModel, parts.root, BIKE_URL, {
+loadBikeModel(bike, bikeModel, BIKE_URL, {
   length: 2.15,
   onLoad: () => { bikeLoaded = true; modelReady(); },
   onFail: () => { bikeLoaded = true; modelReady(); },
 });
-loadRiderModel(riderRig.root, RIDER_URL, {
+loadRiderModel(fallbackRider, RIDER_URL, {
   height: 1.78,
-  seatX: -0.26,
+  seatX: -0.19,
   onLoad: () => { riderLoaded = true; modelReady(); },
   onFail: () => { riderLoaded = true; modelReady(); },
 });
@@ -312,7 +314,6 @@ function reset() {
   state.whip = 0; state.whipT = 0; state.combo = 1; state.comboT = 0;
   state.noInputT = 0; state.surfVy = 0; state.spinVis = 0;
   state.weightPitch = 0; state.suspY = 0; state.suspV = 0; state.wheelie = 0;
-  state.prevH = state.pos.y;
   lastSafe.copy(state.pos);
   if (ui.start) ui.start.classList.remove('show');
   if (ui.finish) ui.finish.classList.remove('show');
@@ -461,6 +462,7 @@ function physics(dt) {
     let a = 0;
     if (inp.gas) a += onTrack ? 18 : 8;
     if (inp.brake) a -= onTrack ? 26 : 16;
+    // Steigung bremst/beschleunigt mit
     a -= Math.sin(before.slope) * 9 * (state.speed > 2 ? 1 : 0);
     state.speed += a * dt;
 
@@ -581,6 +583,7 @@ function updateBikeVisual(dt) {
   const g = probeGround(state.pos.x, state.pos.z, state.yaw);
   bikeRoot.position.set(state.pos.x, state.pos.y, state.pos.z);
 
+  // Ausrichtung: Geländeneigung + Luftlage
   const slopePitch = state.grounded ? Math.atan2(g.hR - g.hF, WHEELBASE) : state.slope;
   const targetPitch = state.grounded ? slopePitch + state.wheelie : state.pitch;
   const k = 1 - Math.exp(-(state.grounded ? 16 : 60) * dt);
@@ -617,17 +620,9 @@ function updateBikeVisual(dt) {
   spinGroup.position.y = -Math.max(0, state.suspY) * 0.25 - squat;
   spinGroup.rotation.x = -Math.max(0, state.suspY) * 0.35;
 
-  const spin = (state.speed * dt) / 0.36;
-  if (parts.frontWheel) parts.frontWheel.rotation.z -= spin;
-  if (parts.rearWheel) parts.rearWheel.rotation.z -= spin;
-  if (parts.steer) parts.steer.rotation.y = -state.steer * 0.16;
-
-  if (riderRig.body) {
-    const crouch = state.grounded ? state.charge : 0;
-    riderRig.body.position.y = -crouch * 0.06;
-    riderRig.body.rotation.x = -crouch * 0.14 + state.lean * 0.25;
-    riderRig.body.rotation.z = -state.steer * 0.05;
-  }
+  // Raeder drehen mit der Fahrgeschwindigkeit (0,36 m Radius)
+  spinWheels(bike, (state.speed * dt) / 0.36);
+  if (bike.steer) bike.steer.rotation.y = -state.steer * 0.16;
 
   // Staub hinter dem Hinterrad
   if (state.grounded && Math.abs(state.speed) > 5) {
