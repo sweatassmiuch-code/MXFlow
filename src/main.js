@@ -5,15 +5,15 @@ import { buildRider } from './rider.js';
 
 // ---------------------------------------------------------------- Tuning
 const G = 26;
-const MAX_SPEED = 34;
+const MAX_SPEED = 36;
 const STEP = 1 / 120;
-const START_X = -8;
+const START_X = -20;
 const BIKE_GLB = 'assets/bike.glb';
 const GLB_YAW = 0;
 const SHOW_RIDER = true;
 const RIDER_X = 0;      // Fahrer nach vorne/hinten schieben
 const RIDER_Y = 0;      // Fahrer anheben/absenken
-const CHARGE_TIME = 0.55; // Sekunden bis der Sprung voll aufgeladen ist
+const CHARGE_TIME = 0.55;
 const JUMP_MIN = 6.4;
 const JUMP_MAX = 15.6;
 const CRASH_ANGLE = 1.05;
@@ -29,28 +29,34 @@ const ui = {
   finishPoints: $('finishPoints'), finishNote: $('finishNote'),
 };
 
+// ---------------------------------------------------------------- Renderer
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const renderer = new THREE.WebGLRenderer({
+  canvas, antialias: true, powerPreference: 'high-performance', stencil: false, alpha: false,
+});
+const baseRatio = Math.min(window.devicePixelRatio || 1, 1.6);
+let renderScale = 1;
+renderer.setPixelRatio(baseRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMappingExposure = 1.05;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc6dcf2, 130, 430);
+scene.fog = new THREE.Fog(0xc3d8ee, 170, 820);
+const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.15, 2200);
 
-const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.15, 1500);
-
+// ---------------------------------------------------------------- Himmel
 const sky = new THREE.Mesh(
-  new THREE.SphereGeometry(700, 24, 16),
+  new THREE.SphereGeometry(1200, 20, 12),
   new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthWrite: false,
+    fog: false,
     uniforms: {
-      topColor: { value: new THREE.Color(0x1f5fb0) },
-      bottomColor: { value: new THREE.Color(0xe2f1ff) },
+      topColor: { value: new THREE.Color(0x1d5aa8) },
+      bottomColor: { value: new THREE.Color(0xdcecfa) },
     },
     vertexShader: [
       'varying float vH;',
@@ -74,25 +80,26 @@ const sky = new THREE.Mesh(
 sky.frustumCulled = false;
 scene.add(sky);
 
-const hemi = new THREE.HemisphereLight(0xbdd9ff, 0x5d4a33, 1.0);
+const hemi = new THREE.HemisphereLight(0xbdd9ff, 0x5d4a33, 0.6);
 scene.add(hemi);
 
-const sun = new THREE.DirectionalLight(0xfff2dd, 2.1);
+const sun = new THREE.DirectionalLight(0xfff2dd, 2.5);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -48;
-sun.shadow.camera.right = 48;
-sun.shadow.camera.top = 48;
-sun.shadow.camera.bottom = -48;
-sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 240;
-sun.shadow.bias = -0.0009;
-sun.shadow.normalBias = 0.03;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -26;
+sun.shadow.camera.right = 26;
+sun.shadow.camera.top = 26;
+sun.shadow.camera.bottom = -26;
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 120;
+sun.shadow.bias = -0.0008;
+sun.shadow.normalBias = 0.02;
 scene.add(sun);
 scene.add(sun.target);
 
 buildTrack(scene);
 
+// ---------------------------------------------------------------- Bike + Fahrer
 const bikeRoot = new THREE.Group();
 const bikeTilt = new THREE.Group();
 const pitchGroup = new THREE.Group();
@@ -105,8 +112,7 @@ scene.add(bikeRoot);
 const parts = buildBike();
 bikeModel.add(parts.root);
 
-// Der Fahrer haengt direkt an der Nick-Achse, nicht am Bike-Modell:
-// so koennen Federung, GLB-Offset oder ein Tausch des Bikes ihn nicht verschieben.
+// Der Fahrer sitzt auf der Sitzbank und haengt an derselben Nick-Achse wie das Bike.
 const rider = buildRider();
 rider.root.visible = SHOW_RIDER;
 pitchGroup.add(rider.root);
@@ -114,6 +120,7 @@ rider.root.position.set(RIDER_X, RIDER_Y, 0);
 
 loadBikeGLB(bikeModel, parts.root, BIKE_GLB, { yaw: GLB_YAW });
 
+// ---------------------------------------------------------------- State
 const state = {
   pos: new THREE.Vector3(START_X, 0, centerZ(START_X)),
   yaw: 0,
@@ -157,12 +164,18 @@ function fmt(t) {
   return t.toFixed(2).replace('.', ',') + ' s';
 }
 
-function bestTime() {
-  const raw = localStorage.getItem('mxflow.best');
-  if (raw === null) return null;
-  const v = parseFloat(raw);
-  return isFinite(v) ? v : null;
+function readBest() {
+  try {
+    const raw = localStorage.getItem('mxflow.best');
+    if (raw === null) return null;
+    const v = parseFloat(raw);
+    return isFinite(v) ? v : null;
+  } catch (e) {
+    return null;
+  }
 }
+let bestCache = readBest();
+function bestTime() { return bestCache; }
 
 function flash(text) {
   if (!ui.flash) return;
@@ -184,10 +197,11 @@ function finishRun() {
   finished = true;
   state.charging = false;
   state.charge = 0;
-  const prev = bestTime();
+  const prev = bestCache;
   let note = 'Durchgefahren \u2014 sauber! Punkte: ' + points;
   if (prev === null || runTime < prev) {
-    localStorage.setItem('mxflow.best', String(runTime));
+    bestCache = runTime;
+    try { localStorage.setItem('mxflow.best', String(runTime)); } catch (e) { /* ignore */ }
     note = 'Neue Bestzeit! ' + (prev === null ? '' : '(' + fmt(prev) + ' unterboten)');
   }
   if (ui.finishTime) ui.finishTime.textContent = fmt(runTime);
@@ -338,7 +352,6 @@ function land(h) {
     state.comboT = 3.5;
     flash(names.join(' + ') + '  +' + total + (mult > 1.001 ? '  x' + mult.toFixed(1) : ''));
   }
-
   state.pitch = 0;
   state.pitchVel = 0;
   pitchVis = residual;
@@ -395,7 +408,7 @@ function physics(dt) {
   if (state.grounded) {
     const maxSpd = MAX_SPEED * (onTrack ? 1 : 0.62);
     let a = 0;
-    if (inp.gas) a += onTrack ? 16 : 8;
+    if (inp.gas) a += onTrack ? 17 : 8;
     if (inp.brake) a -= onTrack ? 24 : 16;
     state.speed += a * dt;
 
@@ -480,7 +493,6 @@ function physics(dt) {
     state.pos.x = -55;
     state.speed = Math.max(0, state.speed);
   }
-
   if (started && !finished && state.pos.x >= FINISH_X) finishRun();
 }
 
@@ -491,8 +503,8 @@ const _m = new THREE.Matrix4();
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 function updateBikeVisual(dt) {
-  bikeRoot.position.copy(state.pos);
-
+  const ground = groundHeight(state.pos.x, state.pos.z);
+  bikeRoot.position.set(state.pos.x, Math.max(state.pos.y, ground), state.pos.z);
   groundNormal(state.pos.x, state.pos.z, _n);
   if (!state.grounded) _n.lerp(WORLD_UP, 1 - Math.exp(-2.5 * dt)).normalize();
 
@@ -530,7 +542,8 @@ function updateBikeVisual(dt) {
   // Fahrerhaltung: beim Aufladen ducken, in der Luft leicht aufrichten.
   const crouch = state.grounded ? state.charge : 0;
   rider.root.position.set(RIDER_X, RIDER_Y + (state.grounded ? -crouch * 0.07 : 0.02), 0);
-  rider.root.rotation.z = -0.03 - crouch * 0.20 - Math.min(0.16, Math.abs(state.speed) * 0.0024);
+  rider.root.rotation.z = -crouch * 0.18 - Math.min(0.14, Math.abs(state.speed) * 0.0022);
+  rider.root.rotation.y = -state.steer * 0.06;
 }
 
 const camPos = new THREE.Vector3();
@@ -542,23 +555,23 @@ function updateCamera(dt, snap) {
   const spd = Math.abs(state.speed);
   _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
 
-  const dist = 6.2 + Math.min(3.6, spd * 0.11);
-  const height = 2.6 + (state.grounded ? 0 : 0.4);
+  const dist = 5.3 + Math.min(2.4, spd * 0.06);
+  const height = 2.15 + (state.grounded ? 0 : 0.35);
 
   _camTarget.copy(state.pos).addScaledVector(_fwd, -dist);
   _camTarget.y = state.pos.y + height;
-  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.6;
+  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.5;
   if (_camTarget.y < minY) _camTarget.y = minY;
 
-  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.4);
-  _lookTarget.y = state.pos.y + 1.2;
+  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.6);
+  _lookTarget.y = state.pos.y + 1.15;
 
   if (snap) {
     camPos.copy(_camTarget);
     camLook.copy(_lookTarget);
   } else {
-    camPos.lerp(_camTarget, 1 - Math.exp(-7 * dt));
-    camLook.lerp(_lookTarget, 1 - Math.exp(-11 * dt));
+    camPos.lerp(_camTarget, 1 - Math.exp(-10 * dt));
+    camLook.lerp(_lookTarget, 1 - Math.exp(-14 * dt));
   }
 
   camera.position.copy(camPos);
@@ -570,15 +583,15 @@ function updateCamera(dt, snap) {
   camera.lookAt(camLook);
   camera.rotation.z += state.lean * 0.05;
 
-  const targetFov = 62 + Math.min(16, spd * 0.45);
-  camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-4 * dt));
+  const targetFov = 60 + Math.min(16, spd * 0.42);
+  camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5 * dt));
   camera.updateProjectionMatrix();
 
   sky.position.copy(camera.position);
 }
 
 function updateSun() {
-  sun.position.set(state.pos.x + 38, state.pos.y + 74, state.pos.z + 26);
+  sun.position.set(state.pos.x + 30, state.pos.y + 46, state.pos.z + 20);
   sun.target.position.copy(state.pos);
   sun.target.updateMatrixWorld();
 }
@@ -611,6 +624,25 @@ function updateHud(dt) {
     } else {
       ui.combo.style.opacity = '0';
     }
+  }
+}
+
+// ---------------------------------------------------------------- Adaptive Aufloesung
+let perfTime = 0;
+let perfFrames = 0;
+function updatePerf(dt) {
+  perfTime += dt;
+  perfFrames++;
+  if (perfTime < 0.8) return;
+  const fps = perfFrames / perfTime;
+  perfTime = 0;
+  perfFrames = 0;
+  let next = renderScale;
+  if (fps < 45) next = Math.max(0.6, renderScale - 0.12);
+  else if (fps > 58) next = Math.min(1, renderScale + 0.06);
+  if (next !== renderScale) {
+    renderScale = next;
+    renderer.setPixelRatio(baseRatio * renderScale);
   }
 }
 
@@ -651,7 +683,6 @@ window.addEventListener('resize', () => {
 
 updateCamera(0.016, true);
 updateSun();
-
 let lastTime = performance.now();
 let acc = 0;
 
@@ -661,19 +692,19 @@ function frame(now) {
 
   acc += dt;
   let guard = 0;
-  while (acc >= STEP && guard < 20) {
+  while (acc >= STEP && guard < 8) {
     physics(STEP);
     acc -= STEP;
     guard++;
   }
-  if (guard >= 20) acc = 0;
+  if (guard >= 8) acc = 0;
 
   if (started && !finished) runTime += dt;
-
   updateBikeVisual(dt);
   updateCamera(dt, false);
   updateSun();
   updateHud(dt);
+  updatePerf(dt);
 
   renderer.render(scene, camera);
   requestAnimationFrame(frame);
