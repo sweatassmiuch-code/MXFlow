@@ -3,10 +3,11 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { poseRider } from './pose.js';
 
+// Armhaltung: Haende liegen auf den Lenkergriffen (gemessen am Bike-Modell).
 const POSE = {
-  shoulder: 68,
-  armFwd: 26,
-  elbow: 70,
+  shoulder: 69.7,
+  armFwd: 92.2,
+  elbow: 9.1,
   hip: 84,
   knee: 116,
 };
@@ -37,7 +38,7 @@ export function buildRider() {
 
 // ---------------------------------------------------------------- echtes Modell
 export function loadRiderModel(fallbackRig, url, options) {
-  const o = Object.assign({ height: 1.78, seatX: -0.26, onLoad: null, onFail: null }, options || {});
+  const o = Object.assign({ height: 1.78, seatX: -0.19, onLoad: null, onFail: null }, options || {});
   const loader = new GLTFLoader();
   const draco = new DRACOLoader();
   draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
@@ -47,6 +48,7 @@ export function loadRiderModel(fallbackRig, url, options) {
     const posed = poseRider(gltf.scene, POSE);
     posed.rotation.y = Math.PI / 2;      // Blickrichtung +X (Fahrtrichtung)
 
+    // auf Koerpergroesse bringen und auf dem Boden abstellen
     let bb = new THREE.Box3().setFromObject(posed);
     const size = bb.getSize(new THREE.Vector3());
     posed.scale.multiplyScalar(o.height / Math.max(size.y, 0.001));
@@ -59,13 +61,13 @@ export function loadRiderModel(fallbackRig, url, options) {
     const holder = new THREE.Group();
     holder.add(posed);
     holder.position.x = o.seatX;
-    holder.position.y = 0.0;
 
     if (fallbackRig && fallbackRig.root && fallbackRig.root.parent) {
       fallbackRig.root.parent.add(holder);
       fallbackRig.root.parent.remove(fallbackRig.root);
     } else if (fallbackRig && fallbackRig.root) {
       fallbackRig.root.add(holder);
+      fallbackRig.root.visible = true;
     }
 
     holder.traverse((n) => {

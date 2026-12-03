@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // Meshy liefert den Fahrer in T-Pose. Hier wird die Geometrie einmalig in eine
 // Sitzhaltung gedreht: Arme nach unten/vorne zum Lenker, Beine nach vorne auf
-// die Rasten. Alles relativ zur Koerpergroesse, damit es zu jedem Modell passt.
+// die Rasten. Alles relativ zur Koerpergroesse, damit es bei jedem Modell passt.
 
 const DEG = Math.PI / 180;
 
@@ -17,9 +17,9 @@ const _q = new THREE.Quaternion();
 
 export function poseRider(root, options) {
   const o = Object.assign({
-    shoulder: 68,   // Grad: Arm nach unten drehen
-    armFwd: 26,     // Grad: Arm nach vorne kippen
-    elbow: 70,      // Grad: Unterarm zum Lenker beugen
+    shoulder: 69.7, // Grad: Arm nach unten drehen
+    armFwd: 92.2,   // Grad: Arm nach vorne zum Lenker kippen
+    elbow: 9.1,     // Grad: Unterarm zum Lenker beugen
     hip: 84,        // Grad: Oberschenkel nach vorne
     knee: 116,      // Grad: Unterschenkel wieder nach unten
   }, options || {});
@@ -29,7 +29,7 @@ export function poseRider(root, options) {
   root.traverse((n) => { if (n.isMesh) meshes.push(n); });
   if (!meshes.length) return root;
 
-  // alles in eigene Geometrien backen (Meshy liefert genau ein Mesh)
+  // alles in eine Geometrie backen (Meshy liefert genau ein Mesh)
   const geos = [];
   for (const m of meshes) {
     const g = m.geometry.clone();
@@ -67,6 +67,7 @@ export function poseRider(root, options) {
         const sh = new THREE.Vector3(side * shoulderX, shoulderY, 0);
         _q.setFromAxisAngle(Z, -side * o.shoulder * DEG);
         _v.copy(_p).sub(sh).applyQuaternion(_q).add(sh);
+        // nach vorne kippen
         _q.setFromAxisAngle(X, -o.armFwd * DEG);
         _v.sub(sh).applyQuaternion(_q).add(sh);
         _p.lerp(_v, wa);
@@ -91,6 +92,7 @@ export function poseRider(root, options) {
 
         const ws = smooth((kneeY - y) / (0.06 * H));
         if (ws > 0.001) {
+          // Knie mitgedreht positionieren
           const knee = new THREE.Vector3(side * hipX, kneeY, 0);
           _q.setFromAxisAngle(X, -o.hip * DEG);
           knee.sub(hip).applyQuaternion(_q).add(hip);
@@ -105,9 +107,11 @@ export function poseRider(root, options) {
 
     pos.needsUpdate = true;
     g.computeVertexNormals();
+    g.computeBoundingBox();
     g.computeBoundingSphere();
   }
 
+  // Ergebnis als ein Mesh zurueck
   const out = new THREE.Group();
   for (const { g, mat } of geos) {
     const mesh = new THREE.Mesh(g, mat);
