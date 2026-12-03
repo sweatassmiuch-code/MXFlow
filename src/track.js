@@ -93,15 +93,6 @@ export function groundHeight(x, z) {
   return h;
 }
 
-export function groundNormal(x, z, target = new THREE.Vector3()) {
-  const d = 1.2;
-  const hL = groundHeight(x - d, z);
-  const hR = groundHeight(x + d, z);
-  const hD = groundHeight(x, z - d);
-  const hU = groundHeight(x, z + d);
-  return target.set(hL - hR, 2 * d, hD - hU).normalize();
-}
-
 function mulberry32(seed) {
   return function () {
     seed |= 0;
@@ -173,6 +164,8 @@ function bannerTexture(text, bg) {
 }
 
 // Die Flaeche folgt dem Gelaende in der Breite (mehrere Stuetzpunkte).
+// Mit nur zwei Randpunkten spannte sie sich als flaches Dach ueber die
+// gewoelbte Strecke - Fahrer und Bike lagen dadurch sichtbar darunter.
 function buildRibbon(offset, halfWidth, yOff, material, sub) {
   const cols = (sub || 8) + 1;
   const xs = [];
@@ -207,36 +200,6 @@ function buildRibbon(offset, halfWidth, yOff, material, sub) {
   const m = new THREE.Mesh(geo, material);
   m.receiveShadow = true;
   return m;
-}
-
-// Startlinie: folgt dem Gelaende in der Breite, damit sie nicht als Brett
-// in der Luft haengt.
-function startLine(scene, x, depth, material) {
-  const cols = 9;
-  const half = TRACK_HALF - 0.8;
-  const xs = [x - depth / 2, x + depth / 2];
-  const positions = [];
-  const uvs = [];
-  for (let i = 0; i < 2; i++) {
-    for (let j = 0; j < cols; j++) {
-      const z = centerZ(xs[i]) - half + (j / (cols - 1)) * half * 2;
-      positions.push(xs[i], groundHeight(xs[i], z) + 0.05, z);
-      uvs.push(i, j / (cols - 1));
-    }
-  }
-  const idx = [];
-  for (let j = 0; j < cols - 1; j++) {
-    const a = j, b = j + 1, c = cols + j, d = cols + j + 1;
-    idx.push(a, b, c, b, d, c);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-  const line = new THREE.Mesh(geo, material);
-  line.receiveShadow = true;
-  scene.add(line);
 }
 
 // Strohballen an den Kurvenausgaengen
