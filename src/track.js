@@ -324,6 +324,7 @@ function bannerTexture(text, bg) {
   return t;
 }
 
+// ------------------------------------------------------------------ Optik
 // Abendhimmel als Verlauf, damit ueber der Arena kein schwarzes Loch bleibt
 function skyGradient() {
   const c = canvas(8, 256);
@@ -337,6 +338,30 @@ function skyGradient() {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+// main.js setzt Sonne, Fuelllicht und Himmel mit Exposure 1.15. Hier kommen die
+// abgestimmten Werte mit Faktor 1.11 dazu - das entspricht dem helleren Stand
+// (Exposure 1.28) und macht Boden, Fahrer und Bande deutlich lesbarer.
+const LOOK_BOOST = 1.11;
+function tuneLights(scene) {
+  for (let i = 0; i < scene.children.length; i++) {
+    const n = scene.children[i];
+    if (n.isHemisphereLight) {
+      n.color.set(0xa8c2e4);
+      n.groundColor.set(0x5a4630);
+      n.intensity = 1.3 * LOOK_BOOST;
+    } else if (n.isDirectionalLight && n.castShadow) {
+      n.color.set(0xfff0d2);
+      n.intensity = 2.8 * LOOK_BOOST;
+      n.shadow.mapSize.set(2048, 2048);
+      n.shadow.bias = -0.0002;
+      n.shadow.normalBias = 0.065;
+    } else if (n.isDirectionalLight) {
+      n.color.set(0xc6dcff);
+      n.intensity = 0.6 * LOOK_BOOST;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ Aufbau
@@ -634,10 +659,11 @@ function buildTunnel(scene) {
 }
 
 export function buildTrack(scene) {
-  // Abendlicht statt schwarzem Loch: Himmel, Nebel und eine weiche Zusatzhelligkeit
+  // Himmel, Nebel und Licht: main.js laesst die Szene dunkel, hier wird sie
+  // auf den abgestimmten Stand gebracht.
   scene.background = skyGradient();
-  scene.fog = new THREE.Fog(0x3a4a60, 130, 560);
-  scene.add(new THREE.HemisphereLight(0xa8c2e4, 0x5a4630, 0.55));
+  scene.fog = new THREE.Fog(0x3a4a60, 120, 520);
+  tuneLights(scene);
 
   const dirt = dirtTexture();
   buildDeck(scene, dirt);
