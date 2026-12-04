@@ -3,36 +3,48 @@ import { dirtMaps, grassMaps } from './ground.js';
 import { buildForest } from './forest.js';
 
 // ------------------------------------------------------------------ Grunddaten
-// Naturstrecke im Wald: geschlossener Rundkurs mit langen Geraden, vier weiten
-// 180ern mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
+// Naturstrecke im Wald, aufgebaut wie eine echte Motocross-Bahn: lange
+// Startgerade ohne Sprung (FIM), danach Bremsbuckel, Wellen auf den Geraden,
+// Tischsprung, Double mit Landehuegel, Step-up, Step-down, Dragonback,
+// Sandpassage und enge wie weite Kurven im Wechsel.
 export const TRACK_HALF = 5.0;
-export const ARENA_X = 130;
-export const ARENA_Z = 110;
+export const ARENA_X = 150;
+export const ARENA_Z = 135;
 
-// Kontrollpunkte des Rundkurses (x, z), im Uhrzeigersinn
+// Kontrollpunkte (x, z) gegen den Uhrzeigersinn. Kein Oval: Geraden mit
+// Sprungsektionen wechseln sich mit Haarnadel, S-Kurven und weiten Bermen ab.
 const CP = [
-  [-46, 30],
-  [-18, 32],
-  [10, 32],
-  [34, 31],
-  [48, 25],
-  [52, 9],
-  [50, -7],
-  [40, -19],
-  [22, -26],
-  [6, -20],
-  [-8, -10],
-  [-24, -12],
-  [-38, -20],
-  [-50, -26],
-  [-58, -12],
-  [-58, 6],
-  [-56, 20],
+  [-64, -90],     // 0  Gate, Startgerade
+  [-30, -88],
+  [6, -86],
+  [40, -80],
+  [66, -68],      // 4  Ende Startgerade, Bremsbuckel
+  [88, -50],      // 5  weite Kurve 1
+  [99, -27],
+  [103, -3],      // 7  Ost-Gerade mit Wellen
+  [98, 20],
+  [88, 40],       // 9
+  [86, 60],
+  [64, 70],       // 11 Kurve 2
+  [52, 74],       // 12 Nord-Gerade, Tischsprung
+  [28, 72],
+  [8, 58],
+  [-16, 66],      // 15 Zickzack
+  [-38, 54],
+  [-32, 31],      // 17 S-Kurve nach innen
+  [-46, 10],
+  [-32, -14],
+  [-44, -38],     // 20
+  [-64, -52],     // 21 West-Gerade mit Rollern
+  [-90, -58],
+  [-110, -72],    // 23 Haarnadel
+  [-100, -96],
 ];
 
 // ------------------------------------------------------------------ Kurve bauen
 const STEP = 0.5;                 // Abtastschritt in Metern
 const SAMP = [];
+const MARK = [];                  // Bogenlaenge an jedem Kontrollpunkt
 let LOOP_LEN = 0;
 
 function catmull(p0, p1, p2, p3, t) {
@@ -45,10 +57,12 @@ function catmull(p0, p1, p2, p3, t) {
 (function buildSamples() {
   const n = CP.length;
   const pts = [];
+  const segStart = [];
   for (let i = 0; i < n; i++) {
     const p0 = CP[(i - 1 + n) % n], p1 = CP[i], p2 = CP[(i + 1) % n], p3 = CP[(i + 2) % n];
     const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
     const sub = Math.max(4, Math.round(segLen / STEP));
+    segStart.push(pts.length);
     for (let k = 0; k < sub; k++) {
       const t = k / sub;
       pts.push([
@@ -57,6 +71,21 @@ function catmull(p0, p1, p2, p3, t) {
       ]);
     }
   }
+  // Ecken glaetten: Catmull-Rom ueberschiesst an engen Kontrollpunkten und
+  // baut dann Knicks mit zwei Metern Radius. Ein paar Durchlaeufe eines
+  // [1,2,1]-Filters machen daraus fahrbare Kurven.
+  const tmp = pts.map((p) => [p[0], p[1]]);
+  for (let pass = 0; pass < 26; pass++) {
+    for (let i = 0; i < pts.length; i++) {
+      const a = tmp[(i - 1 + pts.length) % pts.length];
+      const b = tmp[i];
+      const c = tmp[(i + 1) % pts.length];
+      pts[i][0] = (a[0] + 2 * b[0] + c[0]) * 0.25;
+      pts[i][1] = (a[1] + 2 * b[1] + c[1]) * 0.25;
+    }
+    for (let i = 0; i < pts.length; i++) { tmp[i][0] = pts[i][0]; tmp[i][1] = pts[i][1]; }
+  }
+
   // Laengen und Tangenten
   let s = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -67,6 +96,8 @@ function catmull(p0, p1, p2, p3, t) {
     s += len;
   }
   LOOP_LEN = s;
+  SAMP.push({ x: pts[0][0], z: pts[0][1], yaw: SAMP[0].yaw, s: s, len: 0.0001, curv: 0 });
+  for (let i = 0; i < segStart.length; i++) MARK.push(SAMP[segStart[i]].s);
   // Kruemmung aus der Winkelaenderung
   for (let i = 0; i < SAMP.length; i++) {
     const a = SAMP[(i - 1 + SAMP.length) % SAMP.length];
@@ -78,17 +109,17 @@ function catmull(p0, p1, p2, p3, t) {
     SAMP[i].curv = dy / Math.max(ds, 1e-6);
   }
   // glaetten (Bermkanten sollen weich sein)
-  const smoothCurv = SAMP.map((s2, i) => {
+  const rawCurv = SAMP.map((s2) => s2.curv);
+  for (let i = 0; i < SAMP.length; i++) {
     let sum = 0, w = 0;
     for (let k = -6; k <= 6; k++) {
       const idx = (i + k + SAMP.length) % SAMP.length;
       const ww = 1 / (1 + Math.abs(k));
-      sum += SAMP[idx].curv * ww;
+      sum += rawCurv[idx] * ww;
       w += ww;
     }
-    return sum / w;
-  });
-  for (let i = 0; i < SAMP.length; i++) SAMP[i].curv = smoothCurv[i];
+    SAMP[i].curv = sum / w;
+  }
 })();
 
 export const LOOP_LENGTH = LOOP_LEN;
@@ -130,8 +161,7 @@ export function trackInfo(x, z) {
     }
   }
   if (best < 0) {
-    // weit weg: grobe Suche
-    for (let i = 0; i < SAMP.length; i += 8) {
+    for (let i = 0; i < SAMP.length; i += 6) {
       const d = (SAMP[i].x - x) * (SAMP[i].x - x) + (SAMP[i].z - z) * (SAMP[i].z - z);
       if (d < bestD) { bestD = d; best = i; }
     }
@@ -147,6 +177,21 @@ export function trackInfo(x, z) {
   return info;
 }
 
+// Liegt der Punkt innerhalb der Runde? Damit bleibt das Infield frei.
+export function insideLoop(x, z) {
+  let inside = false;
+  // jeder dritte Punkt reicht fuer die Frage "drinnen oder draussen"
+  const step = 3;
+  for (let i = 0, j = SAMP.length - step; i < SAMP.length; j = i, i += step) {
+    const a = SAMP[i], b = SAMP[j];
+    if ((a.z > z) !== (b.z > z)) {
+      const t = (z - a.z) / (b.z - a.z);
+      if (x < a.x + t * (b.x - a.x)) inside = !inside;
+    }
+  }
+  return inside;
+}
+
 export function sampleAt(frac) {
   const s = ((frac % 1) + 1) % 1 * LOOP_LEN;
   let lo = 0, hi = SAMP.length - 1;
@@ -158,12 +203,18 @@ export function sampleAt(frac) {
 }
 
 export function spawnPoint() {
-  const p = sampleAt(0.03);
+  const p = sampleAt(0.035);
   return { x: p.x, z: p.z, yaw: p.yaw };
 }
 
 // ------------------------------------------------------------------ Streckenprofil
 const L = LOOP_LEN;
+const M = MARK;
+
+function smoothstep(t) {
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return t * t * (3 - 2 * t);
+}
 
 function bumpAt(s, at, up, top, down, h) {
   const x1 = at + up, x2 = x1 + top, x3 = x2 + down;
@@ -173,45 +224,57 @@ function bumpAt(s, at, up, top, down, h) {
   return h * (1 - smoothstep((s - x2) / down));
 }
 
-function smoothstep(t) {
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  return t * t * (3 - 2 * t);
-}
-
 function whoops(s, at, len, amp, freq, fade) {
   if (s <= at || s >= at + len) return 0;
   const env = Math.min(1, (s - at) / (fade || 6), (at + len - s) / (fade || 6));
   return amp * Math.sin((s - at) * freq) * Math.max(0, env);
 }
 
-// Sandsektion (anderer Grip, hellere Farbe)
-const SAND = [0.455, 0.53];
+// Sandpassage: anderer Grip, hellerer Boden
+const SAND = [M[21], M[22]];  // West-Gerade: weicher Sand
 
 export function surfaceAt(frac) {
-  const f = ((frac % 1) + 1) % 1;
-  if (f > SAND[0] && f < SAND[1]) return 'sand';
+  const s = ((frac % 1) + 1) % 1 * L;
+  if (s > SAND[0] && s < SAND[1]) return 'sand';
   return 'dirt';
 }
 
+// Hoehenverlauf der Runde: die Strecke steigt und faellt wie im Gelaende
+function trackElevation(s) {
+  const u = (s / L) * Math.PI * 2;
+  return 2.3 * Math.sin(u * 2 + 0.7) + 1.1 * Math.sin(u * 5 + 2.1);
+}
+
+// Sprungsektionen in Metern Bogenlaenge ab dem Gate. Flanken bleiben flacher
+// als 20 Grad - so wie auf einer gebauten Bahn, sonst wird jede Kante zur Rampe.
 function featureHeight(s) {
   let h = 0;
-  h += bumpAt(s, 0.055 * L, 6, 0, 3, 0.9);      // Kicker vor dem Sprung
-  h += bumpAt(s, 0.085 * L, 9, 12, 10, 2.0);    // Tabletop
-  h += bumpAt(s, 0.145 * L, 6, 0, 3, 1.2);      // Kicker
-  h += bumpAt(s, 0.165 * L, 7, 8, 9, 1.9);      // Landung Double
-  h += whoops(s, 0.205 * L, 34, 0.34, 1.35);    // Wellen
-  h += bumpAt(s, 0.30 * L, 14, 5, 8, 2.9);      // Step-up
-  h += bumpAt(s, 0.375 * L, 10, 12, 10, 2.3);   // grosser Tabletop
-  // 0.45 - 0.53 Sand, flach
-  h += bumpAt(s, 0.575 * L, 5, 2, 5, 1.1);      // Rhythm
-  h += bumpAt(s, 0.60 * L, 5, 2, 5, 1.2);
-  h += bumpAt(s, 0.625 * L, 5, 2, 5, 1.3);
-  h += whoops(s, 0.675 * L, 26, 0.30, 1.5);     // zweite Wellensektion
-  h += bumpAt(s, 0.755 * L, 8, 5, 3, 2.4);      // Step-down Kante
-  h += bumpAt(s, 0.815 * L, 7, 4, 7, 1.6);      // Dragonback
-  h += bumpAt(s, 0.845 * L, 7, 4, 7, 1.6);
-  h += bumpAt(s, 0.905 * L, 9, 10, 10, 2.1);    // letzter Tabletop
-  h += bumpAt(s, 0.97 * L, 5, 0, 3, 0.8);       // Kicker in die Startgerade
+
+  // Bremsbuckel vor Kurve 1 (kurz, flach)
+  h += whoops(s, M[4] - 8, 26, 0.14, 1.9, 5);
+  // Wellen auf der Ost-Geraden: kurz und hoch, werden ueberfahren
+  h += whoops(s, M[6] + 4, Math.max(16, M[8] - M[6] - 12), 0.28, 1.30, 6);
+  // Rhythm-Roller vor der Schikane
+  h += bumpAt(s, M[8] + 4, 5, 3, 5, 0.55);
+  h += bumpAt(s, M[8] + 14, 5, 3, 5, 0.7);
+  // Tischsprung auf der Nord-Geraden: Auftritt, flache Krone, Ablauf
+  h += bumpAt(s, M[12] - 32, 10, 12, 10, 1.7);
+  // Double: Kicker und eigener Landehuegel
+  h += bumpAt(s, M[13] - 14, 9, 3, 7, 1.45);
+  h += bumpAt(s, M[13], 7, 0, 11, 1.3);
+  // Step-up in die S-Kurve
+  h += bumpAt(s, M[14] - 4, 11, 6, 8, 1.9);
+  // Step-down nach dem Knick
+  h += bumpAt(s, M[16] + 8, 5, 0, 12, 1.35);
+  // Roller auf der West-Geraden
+  h += bumpAt(s, M[20] - 30, 5, 3, 5, 0.6);
+  h += bumpAt(s, M[20] - 20, 5, 3, 5, 0.75);
+  h += bumpAt(s, M[20] - 10, 5, 3, 5, 0.9);
+  // Dragonback vor der Haarnadel
+  h += bumpAt(s, M[22] - 28, 7, 6, 7, 1.2);
+  h += bumpAt(s, M[22] - 10, 7, 6, 8, 1.35);
+  // Kicker in die Startgerade
+  h += bumpAt(s, M[24] - 18, 8, 2, 6, 1.0);
   return h;
 }
 
@@ -219,39 +282,40 @@ function featureHeight(s) {
 export function groundHeight(x, z) {
   const t = trackInfo(x, z);
   const ad = t.dist;
-  let h = 0;
+  const off = ad - TRACK_HALF;
+  const sM = t.s * L;
 
-  if (ad < TRACK_HALF + 0.4) {
-    const t01 = Math.min(1, ad / TRACK_HALF);
-    const flat = 1 - smoothstep((t01 - 0.72) / 0.28);
-    h += featureHeight(t.s * L) * flat;
-    // leichte Bodenwelle auf der Strecke, kleine Unruhe wie auf einer Naturstrecke
-    h += 0.10 * Math.sin(x * 0.21 + 0.4) * Math.cos(z * 0.17) * (ad / TRACK_HALF);
+  // Gelaende: sanfte Huegel ueber die ganze Karte
+  let h = 2.2 * Math.sin(x * 0.0165 + 0.4) * Math.cos(z * 0.0142 - 0.3)
+    + 1.15 * Math.sin(x * 0.031 - z * 0.027 + 1.2)
+    + 0.40 * Math.sin(x * 0.087 + z * 0.071);
 
-    // Steilwand auf der Aussenseite der Kurve
+  const fade = 1 - smoothstep((off - 3) / 24);
+  if (fade > 0.001) {
+    // Strecke: Sprungprofil plus Hoehenverlauf der Runde
+    let prof = featureHeight(sM) + trackElevation(sM);
+    if (ad > TRACK_HALF * 0.7) {
+      prof *= 1 - smoothstep((ad / TRACK_HALF - 0.72) / 0.28);
+    }
+    h += prof * fade;
+
+    // Steilwand aussen in der Kurve (Berm)
     const c = t.curv;
-    const strength = Math.min(2.6, Math.abs(c) * 42);
-    if (strength > 0.15) {
+    const strength = Math.min(2.3, Math.abs(c) * 38);
+    if (strength > 0.18 && off < 1.7) {
       const outward = -Math.sign(c);
       const u = (t.signed * outward) / TRACK_HALF;
-      if (u > 0.35) {
-        const k = Math.min(1, (u - 0.35) / 0.65);
-        h += strength * k * k;
+      if (u > 0.28) {
+        const k = Math.min(1, (u - 0.28) / 0.72);
+        h += strength * k * k * (1 - smoothstep((off + 1.7) / 1.7));
       }
     }
-  } else {
-    const off = ad - TRACK_HALF;
-    // Waldboden: sanfte Huegel, die zur Strecke hin abflachen
-    const k = Math.min(1, off / 14);
-    h += k * (1.7 * Math.sin(x * 0.021 + 0.7) * Math.cos(z * 0.018)
-      + 1.0 * Math.sin(x * 0.037 - z * 0.031));
-    h += Math.min(off * 0.06, 0.9);
-    h += Math.sin(x * 0.3 + z * 0.21) * 0.18 * Math.min(1, off * 0.1);
-    // Rand: Wald wird zum Hang, damit man keine Kante sieht
-    const r = Math.hypot(x, z);
-    const far = smoothstep((r - 72) / 55);
-    h += far * far * (16 + 6 * Math.sin(x * 0.05) * Math.cos(z * 0.045));
   }
+
+  // Rand: Huegelkette zum Kartenende, damit man keine Kante sieht
+  const edge = Math.max(Math.abs(x) / ARENA_X, Math.abs(z) / ARENA_Z);
+  const rim = smoothstep((edge - 0.70) / 0.32);
+  h += rim * rim * (18 + 7 * Math.sin(x * 0.06 + 1.3) * Math.cos(z * 0.05));
   return h;
 }
 
@@ -346,15 +410,10 @@ function buildDeck(scene, dirt, grass) {
 }
 
 // Band direkt auf der Strecke (Fahrspur, Rillen, Randlinien)
-function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
+function buildStripe(offset, halfWidth, yOff, material, sub) {
   const cols = (sub || 4) + 1;
   const list = [];
-  for (let i = 0; i < SAMP.length; i++) {
-    const f = SAMP[i].s / LOOP_LEN;
-    if (f < (from || 0) || f > (to || 1)) continue;
-    list.push(i);
-  }
-  if (list.length < 2) return null;
+  for (let i = 0; i < SAMP.length; i++) list.push(i);
   const positions = new Float32Array(list.length * cols * 3);
   const uvs = new Float32Array(list.length * cols * 2);
   let p = 0, u = 0;
@@ -374,8 +433,6 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
       uvs[u++] = z / 5;
     }
   }
-  // Schrittweiten zwischen den Reihen: an Bruchstellen der Abtastung wuerden
-  // sonst lange Baender quer ueber die Strecke gezogen.
   const steps = [];
   for (let k = 0; k < list.length - 1; k++) {
     const a = SAMP[list[k]], b = SAMP[list[k + 1]];
@@ -427,7 +484,6 @@ function buildGate(scene) {
     post.castShadow = true;
     scene.add(post);
   }
-  // Startlinie
   const line = new THREE.Mesh(
     new THREE.PlaneGeometry(TRACK_HALF * 2, 1.2),
     new THREE.MeshStandardMaterial({ color: 0xe4e0d6, roughness: 0.85 })
@@ -475,7 +531,7 @@ export function buildTrack(scene) {
   }
 
   buildGate(scene);
-  buildForest(scene, { groundHeight, trackInfo, TRACK_HALF, ARENA_X, ARENA_Z });
+  const forest = buildForest(scene, { groundHeight, trackInfo, insideLoop, TRACK_HALF, ARENA_X, ARENA_Z });
 
   // Reifenstapel an den Kurvenausgaengen
   const tyreGeo = new THREE.CylinderGeometry(0.6, 0.6, 0.32, 12);
@@ -501,5 +557,5 @@ export function buildTrack(scene) {
   tyres.receiveShadow = true;
   scene.add(tyres);
 
-  return { dirt, grass };
+  return { dirt, grass, plants: forest.plants };
 }
