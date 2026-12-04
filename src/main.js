@@ -27,14 +27,14 @@ const canvas = $('game');
 const renderer = new THREE.WebGLRenderer({
   canvas, antialias: true, powerPreference: 'high-performance', stencil: false, alpha: false,
 });
-const baseRatio = Math.min(window.devicePixelRatio || 1, 1.7);
+const baseRatio = Math.min(window.devicePixelRatio || 1, 1.5);
 let renderScale = 1;
 renderer.setPixelRatio(baseRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
+renderer.toneMappingExposure = 1.1;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
@@ -442,17 +442,21 @@ function updateHud(dt) {
   }
 }
 
+// Aufloesung nachregeln: Ziel sind konstante 60 fps. Faellt die Bildrate,
+// geht zuerst die interne Aufloesung runter, nicht die Bildrate.
 let perfTime = 0, perfFrames = 0;
+let fpsNow = 60;
 function updatePerf(dt) {
   perfTime += dt;
   perfFrames++;
-  if (perfTime < 0.8) return;
+  if (perfTime < 0.5) return;
   const fps = perfFrames / perfTime;
+  fpsNow = fps;
   perfTime = 0;
   perfFrames = 0;
   let next = renderScale;
-  if (fps < 45) next = Math.max(0.6, renderScale - 0.12);
-  else if (fps > 58) next = Math.min(1, renderScale + 0.06);
+  if (fps < 56) next = Math.max(0.55, renderScale - 0.1);
+  else if (fps > 59.5) next = Math.min(1, renderScale + 0.05);
   if (next !== renderScale) {
     renderScale = next;
     renderer.setPixelRatio(baseRatio * renderScale);
@@ -512,6 +516,8 @@ window.__game = {
 
 window.__info = {
   ready: true,
+  get fps() { return +fpsNow.toFixed(1); },
+  get render() { return { scale: renderScale, calls: renderer.info.render.calls, tris: renderer.info.render.triangles }; },
   get bikeLoaded() { return bikeLoaded; },
   get riderLoaded() { return riderLoaded; },
   get state() {
