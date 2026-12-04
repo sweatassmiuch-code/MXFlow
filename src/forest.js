@@ -250,7 +250,11 @@ function plantGeo(w, h) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
-  g.computeVertexNormals();
+  // Normale nach oben: Gras wird wie der Boden von oben beleuchtet und
+  // leuchtet nicht als helle Karte im Gegenlicht.
+  const nrm = new Float32Array(pos.length);
+  for (let i = 1; i < nrm.length; i += 3) nrm[i] = 1;
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   return g;
 }
 
@@ -296,7 +300,7 @@ export function buildForest(scene, o) {
     const x = (rnd() * 2 - 1) * (ARENA_X - 6);
     const z = (rnd() * 2 - 1) * (ARENA_Z - 6);
     const d = trackInfo(x, z).dist;
-    if (d < TRACK_HALF + 0.25 || d > TRACK_HALF + 9) continue;
+    if (d < TRACK_HALF + 1.25 || d > TRACK_HALF + 9) continue;   // hinter dem Band
     tufts.push({ x, y: groundHeight(x, z), z, s: 0.55 + rnd() * 0.7, rot: rnd() * 6.28, c: rnd() });
   }
   for (let i = 0; i < 20000 && ferns.length < 900; i++) {
@@ -323,8 +327,8 @@ export function buildForest(scene, o) {
   const nearBroad = broadGeo(2), farBroad = broadGeo(1);
   const nearBirch = birchGeo(2), farBirch = birchGeo(1);
   const shrub = bushGeo();
-  const tuftG = plantGeo(0.52, 0.66);
-  const fernG = plantGeo(1.1, 0.95);
+  const tuftG = plantGeo(0.44, 0.52);
+  const fernG = plantGeo(1.0, 0.85);
 
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -420,8 +424,8 @@ export function buildForest(scene, o) {
     return mesh;
   }
 
-  const fernsMesh = scatter(ferns, fernG, fernMat, [0.24, 0.30, 0.62]);
-  const tuftsMesh = scatter(tufts, tuftG, plantMat, [0.24, 0.26, 0.80]);
+  const fernsMesh = scatter(ferns, fernG, fernMat, [0.25, 0.34, 0.34]);
+  const tuftsMesh = scatter(tufts, tuftG, plantMat, [0.26, 0.44, 0.26]);
 
   return {
     trees: firs.length + broads.length + birches.length,
