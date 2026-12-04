@@ -74,7 +74,7 @@ export function createSim(hooks) {
     slope: 0, surfVy: 0,
     onTrack: true,
     half: false, lapS: 0,
-    shiftT: 0, groundCool: 0,
+    shiftT: 0, groundCool: 0, bottomed: false,
   };
 
   const contact = { hf: 0, hr: 0, slope: 0 };
@@ -137,10 +137,11 @@ export function createSim(hooks) {
 
   function crash(reason) {
     if (state.crashT > 0) return;
-    state.crashT = 1.15;
+    // Chill: kurzer Ausrutscher statt Vollbremsung, danach geht es weiter
+    state.crashT = 0.8;
     state.charging = false;
     state.charge = 0;
-    state.speed *= 0.15;
+    state.speed *= 0.4;
     emit('onCrash', reason);
   }
 
@@ -201,44 +202,48 @@ export function createSim(hooks) {
   // ------------------------------------------------------------ Landung
   function landing(inp, ti, mu) {
     const residual = state.pitch - Math.round(state.pitch / TAU) * TAU;
-    const slopeDiff = Math.abs(residual - state.slope);
+    const slope = state.slope;
+    const slopeDiff = Math.abs(residual - slope);
     const flips = Math.round(Math.abs(state.pitch) / TAU);
     const spins = Math.round(Math.abs(state.airYaw) / TAU);
     const airT = state.airT;
     const impact = Math.max(0, -state.vy);
 
     state.grounded = true;
-    state.groundCool = 0.15;
+    state.groundCool = 0.12;
     state.yaw = state.flightYaw;
     state.airYaw = 0;
     state.pitch = 0;
     state.pitchVel = 0;
-    state.vy = Math.max(0, Math.min(state.surfVy, 18));
+    state.vy = 0;
+    state.bottomed = false;
 
-    // Federweg: Aufprall geht in die Daempfung, harte Einschlaege schlagen durch
-    state.suspVF += impact * 1.6;
-    state.suspVR += impact * 1.9;
+    // Der Aufprall geht in die Federung: Impuls in die Daempfungsgeschwindigkeit.
+    // Die Feder schluckt bis etwa 7 m/s, darueber wird es ungemuetlich.
+    const hit = Math.min(impact, 22);
+    state.suspVF += hit * 0.30;
+    state.suspVR += hit * 0.34;
 
-    if (slopeDiff > 1.0 || (impact > 8 && slopeDiff > 0.6)) {
+    if (slopeDiff > 1.55 || (impact > 9.5 && slopeDiff > 1.0) || impact > 21) {
       state.airT = 0;
       state.whip = 0; state.whipT = 0;
       crash('Sturz - schlecht gelandet');
       return;
     }
-    if (impact > 13) {
-      state.airT = 0;
-      crash('Sturz - zu hart gelandet');
-      return;
-    }
 
-    const clean = slopeDiff < 0.3 && impact < 6.5;
+    // Tempo: schraeg auf eine abfallende Landung kostet fast nichts,
+    // flach und schief einige Prozent. Kein harter Abzug mehr.
+    const lose = clamp((slopeDiff - 0.18) * 0.45, 0, 0.30)
+      + clamp((impact - 9) * 0.012, 0, 0.08);
+    state.speed *= 1 - lose;
+
+    const clean = slopeDiff < 0.34 && impact < 7;
     // Mikro-Huepfer ueber Bodenwellen sind keine Landung: keine Punkte, kein Sturz
-    if (airT < 0.12) { state.airT = 0; state.whip = 0; state.whipT = 0; return; }
+    if (airT < 0.10) { state.airT = 0; state.whip = 0; state.whipT = 0; return; }
+    const whip = state.whipT;
     state.airT = 0;
     state.whip = 0; state.whipT = 0;
-    // Landung kostet nur wenig Tempo, sonst verliert man jede Welle
-    state.speed *= clean ? 0.995 : 0.975;
-    emit('onLand', { airT, flips, spins, whip: state.whipT, impact, clean, slopeDiff });
+    emit('onLand', { airT, flips, spins, whip, impact, clean, slopeDiff, slope, residual });
   }
 
   // ------------------------------------------------------------ Hauptschritt
@@ -340,13 +345,21 @@ export function createSim(hooks) {
 
       // Laengs
       updateContact();
-      const climb = (contact.hr + contact.hf) * 0.5 - prevH;
-      prevH = (contact.hr + contact.hf) * 0.5;
-      state.surfVy += (climb / dt - state.surfVy) * (1 - Math.exp(-16 * dt));
+      // Senkrechte Geschwindigkeit des Bodens unter dem Rad. Aus der Neigung
+      // gerechnet ist sie glatt; climb/dt liefert an jedem Buckel Spitzen und
+      // hat das Bike dauernd ungewollt abheben lassen.
+      // Auf einer Kuppe liegt der Mittelwert beider Raeder unter der Fahrbahn -
+      // ohne den Vergleich mit der Mitte versinkt das Bike im Sprungkopf.
+      const groundNow = Math.max(groundHeight(state.pos.x, state.pos.z), (contact.hr + contact.hf) * 0.5);
+      const vyGround = state.speed * Math.tan(clamp(contact.slope, -1.1, 1.1));
+      state.surfVy += (vyGround - state.surfVy) * (1 - Math.exp(-30 * dt));
+      prevH = groundNow;
 
+      // Motorbremsung: vom Gas gehen verzoegert beim Viertakt spuerbar
+      const engineBrake = (!inp.gas && Math.abs(state.speed) > 1.5) ? 0.55 : 0;
       aLong = (fDrive - fBrake) / SPEC.mass
         - G * Math.sin(state.slope) * 0.85
-        - Math.sign(state.speed) * ROLL * G;
+        - Math.sign(state.speed) * (ROLL * G + engineBrake);
       let v = state.speed + aLong * dt;
       const drag = DRAG * v * Math.abs(v);
       v -= (drag / SPEC.mass) * dt * Math.sign(v || 1);
@@ -360,7 +373,7 @@ export function createSim(hooks) {
       state.flightYaw = state.yaw;
       updateContact();
 
-      const groundH = (contact.hr + contact.hf) * 0.5;
+      const groundH = groundNow;
 
       // Springen: aufladen und abspringen
       if (inp.jump) {
@@ -389,19 +402,27 @@ export function createSim(hooks) {
       const throttleNow = inp.gas ? 1 : 0;
       const wheelieTarget = leanBack * Math.min(1, spd / 5) * (0.5 + 0.6 * throttleNow);
       state.wheelie += (wheelieTarget - state.wheelie) * (1 - Math.exp(-5.5 * dt));
-      if (state.wheelie > 1.15) crash('Looping - zu weit zurueckgelehnt');
+      if (state.wheelie > 1.5) crash('Looping - zu weit zurueckgelehnt');
 
-      // Abheben: Kante unter dem Rad weg (Kicker) oder Steilabfall
+      // Abheben: physikalisch, wenn die Kuppe schneller wegfaellt, als die
+      // Schwerkraft das Bike auf dem Boden halten kann (v^2 * Kuppenkruemmung
+      // > g). Ein gleichmaessiges Gefaelle hebt damit nicht mehr ab.
       state.pos.y = groundH;
-      state.vy = Math.max(0, Math.min(state.surfVy, 16));
+      state.vy = state.surfVy;
       state.pitch = state.slope + state.wheelie * 0.35;
       state.groundCool = Math.max(0, state.groundCool - dt);
-      const aheadH = groundHeight(state.pos.x + fx * 1.2, state.pos.z + fz * 1.2);
-      const dropOff = aheadH < groundH - 0.35;
-      if (state.groundCool <= 0 && Math.abs(state.speed) > 8
-        && (state.surfVy < -5 || (state.surfVy > 2 && dropOff))) {
+      const look = 2.2 + Math.abs(state.speed) * 0.06;
+      const hAhead = groundHeight(state.pos.x + fx * look, state.pos.z + fz * look);
+      const slopeAhead = Math.atan2(hAhead - groundH, look);
+      const crest = (state.slope - slopeAhead) / look;
+      const v2 = state.speed * state.speed;
+      // Nur echte Kanten heben ab: die Kuppe muss deutlich tiefer liegen als die
+      // verlaengerte Linie. Ueber Wellen rollt das Bike, statt dauernd zu huepfen.
+      const drop = (groundH + Math.tan(state.slope) * look) - hAhead;
+      if (state.groundCool <= 0 && Math.abs(state.speed) > 5
+        && v2 * crest > G * 0.85 && drop > 0.38) {
         state.grounded = false;
-        state.vy = Math.max(0.6, state.surfVy * 0.75);
+        state.vy = Math.max(0.4, state.surfVy);
         state.airT = 0;
         state.airYaw = 0;
         state.pitchVel = 0.3 + Math.max(0, state.slope) * 0.8;
@@ -413,14 +434,23 @@ export function createSim(hooks) {
 
       suspension(dt, nFront, nRear);
 
-      // Durchschlagen und Bodenkontakt pruefen
-      if (state.suspF >= SPEC.travel * 1.05 || state.suspR >= SPEC.travel * 1.05) {
-        state.speed *= 0.7;
+      // Durchschlagen: ein Stoss, keine Dauerbremse. Frueher wurde hier in jedem
+      // 1/120-s-Schritt 30 % Tempo abgezogen, solange die Feder auf Block lag -
+      // daher das extreme Abbremsen nach jeder Landung.
+      const bottom = state.suspF >= SPEC.travel * 1.02 || state.suspR >= SPEC.travel * 1.02;
+      if (bottom && !state.bottomed) {
+        state.bottomed = true;
+        state.speed *= 0.965;
+      } else if (!bottom && state.suspF < SPEC.travel * 0.85 && state.suspR < SPEC.travel * 0.85) {
+        state.bottomed = false;
       }
     }
 
     // ------------------------------------------------------ zusammenfuehren
     if (!state.grounded) {
+      // Radhoehen im Flug mitziehen: standen sie noch vom Absprung, lag das
+      // Bike beim naechsten Schritt schon wieder auf und sprang nur 2 Frames.
+      updateContact();
       const groundH = Math.max(groundHeight(state.pos.x, state.pos.z), (contact.hr + contact.hf) * 0.5);
       if (state.pos.y <= groundH) {
         state.pos.y = groundH;
