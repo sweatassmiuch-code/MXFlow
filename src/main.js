@@ -3,6 +3,7 @@ import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo } fro
 import { buildBike, loadBikeModel, spinWheels, defaultPoints } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
 import { createSim, SIM_STEP, SPEC } from './physics.js';
+import { setupSky, setupLighting, buildEnvironment, SUN_DIR } from './look.js';
 
 // ---------------------------------------------------------------- Tuning
 const LAPS = 3;
@@ -33,47 +34,15 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.28;
-
-// Abendhimmel als Verlauf, damit ueber der Bande kein schwarzes Loch bleibt
-function skyTexture() {
-  const c = document.createElement('canvas');
-  c.width = 8; c.height = 256;
-  const g = c.getContext('2d');
-  const grd = g.createLinearGradient(0, 0, 0, 256);
-  grd.addColorStop(0, '#1b2942');
-  grd.addColorStop(0.55, '#33465f');
-  grd.addColorStop(1, '#5a6b80');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 8, 256);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
+renderer.toneMappingExposure = 1.12;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-scene.background = skyTexture();
-scene.fog = new THREE.Fog(0x3a4a60, 120, 520);
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.15, 1800);
 
-scene.add(new THREE.HemisphereLight(0xa8c2e4, 0x5a4630, 1.3));
-const SUN_DIR = new THREE.Vector3(0.32, 0.94, 0.42).normalize();
-const sun = new THREE.DirectionalLight(0xfff0d2, 2.8);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -34;
-sun.shadow.camera.right = 34;
-sun.shadow.camera.top = 34;
-sun.shadow.camera.bottom = -34;
-sun.shadow.camera.near = 0.5;
-sun.shadow.camera.far = 140;
-sun.shadow.bias = -0.0002;
-sun.shadow.normalBias = 0.065;
-scene.add(sun);
-scene.add(sun.target);
-const fill = new THREE.DirectionalLight(0xc6dcff, 0.6);
-fill.position.set(-40, 30, -50);
-scene.add(fill);
+setupSky(scene);
+scene.environment = buildEnvironment(renderer);
+const { sun } = setupLighting(scene);
 
 buildTrack(scene);
 
