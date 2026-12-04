@@ -105,6 +105,38 @@ export function splitWheelStatic(node) {
   if (!(R > 0.05)) return null;
   const limit = Math.max(0.05, R * 0.19);
 
+  // Bremsattel und Halter liegen teils dicht an der Mittelebene. Sie fallen
+  // ueber ihre Dicke auf: in Polarkoordinaten ist das Rad in jedem Winkel
+  // gleich dick, der Sattel steht als dicker Klotz ueber dem Median seines Rings.
+  const AN = 72, RN = 20, cellMax = new Float32Array(AN * RN);
+  const cellIndex = (x, y) => {
+    let a = Math.atan2(y, x) + Math.PI;
+    if (a < 0) a = 0;
+    const ai = Math.min(AN - 1, Math.floor((a / (Math.PI * 2)) * AN));
+    const ri = Math.min(RN - 1, Math.floor((Math.hypot(x, y) / R) * RN));
+    return ai * RN + ri;
+  };
+  for (let i = 0; i < pos.count; i++) {
+    const ci = cellIndex(pos.getX(i), pos.getY(i));
+    const z = Math.abs(pos.getZ(i));
+    if (z > cellMax[ci]) cellMax[ci] = z;
+  }
+  const ringMedian = new Float32Array(RN);
+  const tmp = [];
+  for (let ri = 0; ri < RN; ri++) {
+    tmp.length = 0;
+    for (let ai = 0; ai < AN; ai++) {
+      const v = cellMax[ai * RN + ri];
+      if (v > 0) tmp.push(v);
+    }
+    tmp.sort((p, q) => p - q);
+    ringMedian[ri] = tmp.length ? tmp[tmp.length >> 1] : 0;
+  }
+  const thick = (i) => {
+    const ci = cellIndex(pos.getX(i), pos.getY(i));
+    return cellMax[ci] > ringMedian[ci % RN] + 0.018;
+  };
+
   const spin = [];
   const rigid = [];
   for (let t = 0; t < triCount; t++) {
@@ -112,7 +144,7 @@ export function splitWheelStatic(node) {
     const b = index ? index[t * 3 + 1] : t * 3 + 1;
     const c = index ? index[t * 3 + 2] : t * 3 + 2;
     const out = Math.max(Math.abs(pos.getZ(a)), Math.abs(pos.getZ(b)), Math.abs(pos.getZ(c)));
-    const dst = out > limit ? rigid : spin;
+    const dst = (out > limit || thick(a) || thick(b) || thick(c)) ? rigid : spin;
     dst.push(a, b, c);
   }
   if (!rigid.length || !spin.length) return null;
