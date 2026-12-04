@@ -3,6 +3,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { poseRider } from './pose.js';
 
+// Marker im GLB: die Sitzpose ist schon in die Geometrie gebacken und im
+// Bike-Raum (Sitz, Griffe, Rasten) ausgerichtet - dann darf nicht mehr
+// per IK verbogen werden.
+const PREPOSED = 'rider-posed';
+// Neuer Fahrer liegt unter eigenem Namen, weil der Asset-Host 'immutable' cached.
+const POSED_FILE = 'rider-v2.glb';
+
 // ---------------------------------------------------------------- Ersatz-Fahrer
 export function buildRider() {
   const root = new THREE.Group();
@@ -35,15 +42,27 @@ export function loadRiderModel(fallbackRig, url, options) {
   draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
   loader.setDRACOLoader(draco);
 
-  loader.load(url, (gltf) => {
+  const src = /rider\.glb$/.test(url) ? url.replace(/rider\.glb$/, POSED_FILE) : url;
+
+  loader.load(src, (gltf) => {
     const pts = o.points || {};
-    const posed = poseRider(gltf.scene, {
-      height: o.height,
-      yaw: Math.PI / 2,
-      seat: new THREE.Vector3(-0.17, 0.88, 0),
-      grips: pts.grips || [],
-      pegs: pts.pegs || [],
-    });
+    const prePosed = !!gltf.scene.getObjectByName(PREPOSED);
+    let posed;
+
+    if (prePosed) {
+      // Fertig geriggter Fahrer: Pose kommt aus dem Modell, steht schon auf dem Bike.
+      posed = gltf.scene;
+      posed.userData.pose = null;
+      posed.traverse((n) => { if (n.isMesh && n.material) n.material.envMapIntensity = 0.4; });
+    } else {
+      posed = poseRider(gltf.scene, {
+        height: o.height,
+        yaw: Math.PI / 2,                 // Blickrichtung +X (Fahrtrichtung)
+        seat: new THREE.Vector3(-0.17, 0.88, 0),
+        grips: pts.grips || [],
+        pegs: pts.pegs || [],
+      });
+    }
 
     const holder = new THREE.Group();
     holder.name = 'rider';
@@ -61,7 +80,23 @@ export function loadRiderModel(fallbackRig, url, options) {
       if (n.isMesh) { n.castShadow = true; n.receiveShadow = true; }
     });
 
-    if (o.onLoad) o.onLoad(holder, posed.userData.pose);
+    const pose = posed.userData.pose;
+    if (pose) {
+      console.log('[MXFlow] Fahrer-Pose', {
+        lean: +pose.lean.toFixed(1),
+        shoulder: +pose.arms[0].a1.toFixed(1),
+        armFwd: +pose.arms[0].a2.toFixed(1),
+        elbow: +pose.arms[0].a3.toFixed(1),
+        hip: +pose.legs[0].hip.toFixed(1),
+        knee: +pose.legs[0].knee.toFixed(1),
+        handErr: Math.sqrt(pose.arms[0].err).toFixed(3),
+        footErr: Math.sqrt(pose.legs[0].err).toFixed(3),
+      });
+    } else if (prePosed) {
+      console.log('[MXFlow] Fahrer v2 (gebackene Pose)', src);
+    }
+
+    if (o.onLoad) o.onLoad(holder, pose);
   }, undefined, (err) => {
     console.warn('[MXFlow] Fahrer-Modell nicht geladen', err);
     if (fallbackRig && fallbackRig.root) fallbackRig.root.visible = true;
