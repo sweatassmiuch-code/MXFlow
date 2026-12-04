@@ -528,7 +528,7 @@ window.__info = {
 };
 
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame()) / 1000);
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
   const inp = readInput();
