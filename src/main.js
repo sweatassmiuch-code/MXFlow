@@ -34,11 +34,11 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.12;
+renderer.toneMappingExposure = 1.06;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.15, 1800);
+const camera = new THREE.PerspectiveCamera(57, window.innerWidth / window.innerHeight, 0.15, 1800);
 
 setupSky(scene);
 scene.environment = buildEnvironment(renderer);
@@ -368,16 +368,17 @@ function updateCamera(dt, snap) {
   const spd = Math.abs(state.speed);
   _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
 
-  const dist = 5.4 + Math.min(2.4, spd * 0.09);
-  const height = 2.15 + (state.grounded ? 0 : 0.4);
+  // Kamera bleibt dicht am Fahrer und zieht bei Tempo nur leicht zurueck
+  const dist = 4.1 + Math.min(0.85, spd * 0.03);
+  const height = 1.8 + (state.grounded ? 0 : 0.28);
 
   _camTarget.copy(state.pos).addScaledVector(_fwd, -dist);
   _camTarget.y = state.pos.y + height;
-  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.6;
+  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.2;
   if (_camTarget.y < minY) _camTarget.y = minY;
 
-  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.2);
-  _lookTarget.y = state.pos.y + 1.15;
+  _lookTarget.copy(state.pos).addScaledVector(_fwd, 3.4);
+  _lookTarget.y = state.pos.y + 1.0;
 
   if (snap) {
     camPos.copy(_camTarget);
@@ -396,7 +397,7 @@ function updateCamera(dt, snap) {
   camera.lookAt(camLook);
   camera.rotation.z += state.lean * 0.05;
 
-  const targetFov = 58 + Math.min(13, spd * 0.5);
+  const targetFov = 54 + Math.min(8, spd * 0.28);
   camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5 * dt));
   camera.updateProjectionMatrix();
 }
@@ -527,7 +528,7 @@ window.__info = {
 };
 
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  const dt = Math.min(0.05, (now - lastFrame()) / 1000);
   lastTime = now;
 
   const inp = readInput();
