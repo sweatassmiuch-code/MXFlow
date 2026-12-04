@@ -138,7 +138,7 @@ export function setupLighting(scene) {
   return { sun, hemi, fill };
 }
 
-// Weicher Lichtkranz fuer Lampen (kein Postprocessing noetig).
+// Weicher Lichtkranz fuer Sonne und warme Streiflichter (kein Postprocessing).
 export function glowTexture() {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
