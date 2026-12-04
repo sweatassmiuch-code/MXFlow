@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo } from './track.js';
+import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo, sampleAt } from './track.js';
 import { buildBike, loadBikeModel, spinWheels, defaultPoints } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
 import { createSim, SIM_STEP, SPEC } from './physics.js';
@@ -28,7 +28,7 @@ const renderer = new THREE.WebGLRenderer({
   canvas, antialias: true, powerPreference: 'high-performance', stencil: false, alpha: false,
 });
 const baseRatio = Math.min(window.devicePixelRatio || 1, 1.5);
-let renderScale = 1;
+let renderScale = 0.9;
 renderer.setPixelRatio(baseRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
@@ -44,7 +44,12 @@ setupSky(scene);
 scene.environment = buildEnvironment(renderer);
 const { sun } = setupLighting(scene);
 
-buildTrack(scene);
+const track = buildTrack(scene);
+// Notstufe der Bildraten-Regel: Farn und Grasbueschel aus, wenn es sonst ruckelt.
+window.__fx = (on) => {
+  if (!track.plants) return;
+  for (let i = 0; i < track.plants.length; i++) track.plants[i].visible = on;
+};
 
 // ---------------------------------------------------------------- Bike + Fahrer
 const bikeRoot = new THREE.Group();
@@ -186,13 +191,40 @@ function readBest() {
 let bestCache = readBest();
 const bestTime = () => bestCache;
 
+// Meldungen aus einem festen Vorrat: kein createElement (und damit kein
+// Layout-Ausschlag) im Frame, in dem man landet.
+const flashPool = [];
 function flash(text) {
   if (!ui.flash) return;
-  const el = document.createElement('div');
-  el.className = 'flashmsg';
-  el.textContent = text;
-  ui.flash.appendChild(el);
-  window.setTimeout(() => { if (el.parentNode) el.parentNode.removeChild(el); }, 1600);
+  let el = null;
+  for (let i = 0; i < flashPool.length; i++) {
+    if (!flashPool[i].busy) { el = flashPool[i]; break; }
+  }
+  if (!el) {
+    const node = document.createElement('div');
+    node.className = 'flashmsg';
+    node.style.display = 'none';
+    ui.flash.appendChild(node);
+    el = { node, busy: false, t: 0 };
+    flashPool.push(el);
+  }
+  el.busy = true;
+  el.t = 1.5;
+  el.node.textContent = text;
+  el.node.style.display = 'block';
+}
+
+function updateFlash(dt) {
+  for (let i = 0; i < flashPool.length; i++) {
+    const e = flashPool[i];
+    if (!e.busy) continue;
+    e.t -= dt;
+    if (e.t <= 0) {
+      e.busy = false;
+      e.node.style.display = 'none';
+      e.node.textContent = '';
+    }
+  }
 }
 
 function startRun() {
@@ -205,7 +237,7 @@ function finishRun() {
   if (finished) return;
   finished = true;
   if (ui.finishTime) ui.finishTime.textContent = fmt(runTime);
-  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? '—' : fmt(bestCache);
+  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? 0x2014 : fmt(bestCache);
   if (ui.finishPoints) ui.finishPoints.textContent = String(points);
   if (ui.finishNote) ui.finishNote.textContent = LAPS + ' Runden gefahren — Punkte: ' + points;
   if (ui.finish) ui.finish.classList.add('show');
@@ -254,8 +286,10 @@ const sim = createSim({
       comboT = 3.5;
       flash(names.join(' + ') + '  +' + total + (combo > 1.001 ? '  x' + combo.toFixed(1) : ''));
     }
-    pitchVis = lastPitch - Math.round(lastPitch / TAU) * TAU;
-    shake = Math.max(shake, Math.min(0.5, ev.impact * 0.022));
+    // Die Optik rechnet am Boden mit der Bodenneigung: hier den Restwinkel
+    // abziehen, sonst springt die Nase beim Aufsetzen.
+    pitchVis = ev.residual - ev.slope;
+    shake = Math.max(shake, Math.min(0.45, ev.impact * 0.018));
   },
 });
 const state = sim.state;
@@ -419,7 +453,7 @@ function updateHud(dt) {
   ui.points.textContent = String(points);
   ui.crashes.textContent = String(crashes);
   const b = bestTime();
-  ui.best.textContent = b === null ? '—' : fmt(b);
+  ui.best.textContent = b === null ? 0x2014 : fmt(b);
   if (ui.lap) ui.lap.textContent = 'Runde ' + Math.min(lap, LAPS) + ' / ' + LAPS;
 
   if (!state.grounded && state.airT > 0.12) {
@@ -446,6 +480,8 @@ function updateHud(dt) {
 // geht zuerst die interne Aufloesung runter, nicht die Bildrate.
 let perfTime = 0, perfFrames = 0;
 let fpsNow = 60;
+let slowWindows = 0;
+let lowMode = false;
 function updatePerf(dt) {
   perfTime += dt;
   perfFrames++;
@@ -455,11 +491,20 @@ function updatePerf(dt) {
   perfTime = 0;
   perfFrames = 0;
   let next = renderScale;
-  if (fps < 56) next = Math.max(0.55, renderScale - 0.1);
+  if (fps < 57) next = Math.max(0.45, renderScale - 0.1);
   else if (fps > 59.5) next = Math.min(1, renderScale + 0.05);
   if (next !== renderScale) {
     renderScale = next;
     renderer.setPixelRatio(baseRatio * renderScale);
+  }
+  // Notstufe, wenn selbst die kleinste Aufloesung nicht reicht: Schatten aus,
+  // Unterwuchs aus. Bleibt aus, damit es nicht hin und her schaltet.
+  if (fps < 46) slowWindows++; else slowWindows = 0;
+  if (slowWindows >= 3 && !lowMode) {
+    lowMode = true;
+    renderer.shadowMap.enabled = false;
+    sun.castShadow = false;
+    if (typeof window.__fx === 'function') window.__fx(false);
   }
 }
 
@@ -508,6 +553,8 @@ let acc = 0;
 
 window.__game = {
   scene, bike, state, camera, sim, spec: SPEC,
+  sample: (f) => sampleAt(f),
+  ground: (x, z) => groundHeight(x, z),
   look(px, py, pz, tx, ty, tz) {
     camOverride = { pos: new THREE.Vector3(px, py, pz), target: new THREE.Vector3(tx, ty, tz) };
   },
@@ -517,7 +564,7 @@ window.__game = {
 window.__info = {
   ready: true,
   get fps() { return +fpsNow.toFixed(1); },
-  get render() { return { scale: renderScale, calls: renderer.info.render.calls, tris: renderer.info.render.triangles }; },
+  get render() { return { scale: renderScale, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, low: lowMode }; },
   get bikeLoaded() { return bikeLoaded; },
   get riderLoaded() { return riderLoaded; },
   get state() {
@@ -555,6 +602,7 @@ function frame(now) {
   updateCamera(dt, false);
   updateSun();
   updateHud(dt);
+  updateFlash(dt);
   updatePerf(dt);
 
   renderer.render(scene, camera);
