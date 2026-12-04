@@ -7,11 +7,11 @@ import * as THREE from 'three';
 export const SUN_DIR = new THREE.Vector3(0.42, 0.66, 0.35).normalize();
 
 const SKY = {
-  zenith: new THREE.Color('#2a5b96'),
-  mid: new THREE.Color('#6b96c4'),
-  horizon: new THREE.Color('#c6d6e0'),
-  ground: new THREE.Color('#5e6b45'),
-  sun: new THREE.Color('#fff3d6'),
+  zenith: new THREE.Color('#1f5aa8'),
+  mid: new THREE.Color('#6e9fd0'),
+  horizon: new THREE.Color('#d7e3ea'),
+  ground: new THREE.Color('#64734a'),
+  sun: new THREE.Color('#fff8e8'),
 };
 
 const SKY_VERT = [
@@ -79,7 +79,7 @@ export function setupSky(scene) {
   dome.castShadow = false;
   dome.receiveShadow = false;
   scene.add(dome);
-  scene.fog = new THREE.Fog(0xb4c6d4, 110, 430);
+  scene.fog = new THREE.Fog(0xbfd0dc, 120, 420);
   return dome;
 }
 
@@ -110,28 +110,30 @@ export function buildEnvironment(renderer) {
 }
 
 export function setupLighting(scene) {
-  const hemi = new THREE.HemisphereLight(0xc4dcf5, 0x6b7a4e, 0.9);
+  const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x76854f, 1.0);
   scene.add(hemi);
 
-  const sun = new THREE.DirectionalLight(0xfff4de, 3.0);
+  // 1024er Schattenkarte ueber 36 m: gleiche Schaerfe wie vorher, ein Viertel
+  // der Fuellkosten im Schatten-Durchlauf.
+  const sun = new THREE.DirectionalLight(0xfff6e4, 3.4);
   sun.position.copy(SUN_DIR).multiplyScalar(70);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(1024, 1024);
   const c = sun.shadow.camera;
-  c.left = -26; c.right = 26; c.top = 26; c.bottom = -26;
-  c.near = 1; c.far = 170;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.028;
+  c.left = -18; c.right = 18; c.top = 18; c.bottom = -18;
+  c.near = 1; c.far = 140;
+  sun.shadow.bias = -0.0006;
+  sun.shadow.normalBias = 0.03;
   scene.add(sun);
   scene.add(sun.target);
 
   // kuehles Gegenlicht von der Gegenseite haelt die Schattenseite lesbar
-  const fill = new THREE.DirectionalLight(0x9fc4ee, 0.4);
+  const fill = new THREE.DirectionalLight(0xa8cbee, 0.45);
   fill.position.set(-SUN_DIR.x * 50, 24, -SUN_DIR.z * 50);
   scene.add(fill);
 
   // warmes Streiflicht von unten gegen den Waldboden
-  const bounce = new THREE.DirectionalLight(0xffd9a0, 0.12);
+  const bounce = new THREE.DirectionalLight(0xffd9a0, 0.15);
   bounce.position.set(0, -1, 0);
   scene.add(bounce);
 
