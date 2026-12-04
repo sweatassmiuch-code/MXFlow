@@ -384,7 +384,9 @@ export function createSim(hooks) {
         state.charging = false;
         state.charge = 0;
         state.grounded = false;
-        state.vy = 3.1 + charge * 4.9 + Math.max(0, state.surfVy) * 0.45;
+        // Sprunghoehe: Aufladen plus Kuppe ergibt hoechstens gut einen Meter.
+        // Vorher waren es ueber drei Meter, das wirkte wie ein Trampolin.
+        state.vy = clamp(1.8 + charge * 2.8 + Math.max(0, state.surfVy) * 0.30, 2.0, 5.0);
         state.pos.y = groundH + 0.02;
         state.airT = 0;
         state.airYaw = 0;
@@ -422,7 +424,7 @@ export function createSim(hooks) {
       if (state.groundCool <= 0 && Math.abs(state.speed) > 5
         && v2 * crest > G * 0.85 && drop > 0.38) {
         state.grounded = false;
-        state.vy = Math.max(0.4, state.surfVy);
+        state.vy = clamp(state.surfVy, 0.4, 4.2);
         state.airT = 0;
         state.airYaw = 0;
         state.pitchVel = 0.3 + Math.max(0, state.slope) * 0.8;
