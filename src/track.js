@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 // ------------------------------------------------------------------ Grunddaten
 // Stadion-Arena mit geschlossenem Supercross-Rundkurs: lange Startgerade,
-// 180er mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
+// vier weite 180er mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
 export const TRACK_HALF = 5.0;
 export const ARENA_X = 66;
 export const ARENA_Z = 44;
@@ -30,7 +30,7 @@ const CP = [
 ];
 
 // ------------------------------------------------------------------ Kurve bauen
-const STEP = 0.5;
+const STEP = 0.5;                 // Abtastschritt in Metern
 const SAMP = [];
 let LOOP_LEN = 0;
 
@@ -56,6 +56,7 @@ function catmull(p0, p1, p2, p3, t) {
       ]);
     }
   }
+  // Laengen und Tangenten
   let s = 0;
   for (let i = 0; i < pts.length; i++) {
     const a = pts[i], b = pts[(i + 1) % pts.length];
@@ -65,6 +66,7 @@ function catmull(p0, p1, p2, p3, t) {
     s += len;
   }
   LOOP_LEN = s;
+  // Kruemmung aus der Winkelaenderung
   for (let i = 0; i < SAMP.length; i++) {
     const a = SAMP[(i - 1 + SAMP.length) % SAMP.length];
     const b = SAMP[(i + 1) % SAMP.length];
@@ -74,6 +76,7 @@ function catmull(p0, p1, p2, p3, t) {
     const ds = a.len + b.len;
     SAMP[i].curv = dy / Math.max(ds, 1e-6);
   }
+  // glaetten (Bermkanten sollen weich sein)
   const smoothCurv = SAMP.map((s2, i) => {
     let sum = 0, w = 0;
     for (let k = -6; k <= 6; k++) {
@@ -126,6 +129,7 @@ export function trackInfo(x, z) {
     }
   }
   if (best < 0) {
+    // weit weg: grobe Suche
     for (let i = 0; i < SAMP.length; i += 8) {
       const d = (SAMP[i].x - x) * (SAMP[i].x - x) + (SAMP[i].z - z) * (SAMP[i].z - z);
       if (d < bestD) { bestD = d; best = i; }
@@ -160,11 +164,6 @@ export function spawnPoint() {
 // ------------------------------------------------------------------ Streckenprofil
 const L = LOOP_LEN;
 
-function smoothstep(t) {
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  return t * t * (3 - 2 * t);
-}
-
 function bumpAt(s, at, up, top, down, h) {
   const x1 = at + up, x2 = x1 + top, x3 = x2 + down;
   if (s <= at || s >= x3) return 0;
@@ -173,12 +172,18 @@ function bumpAt(s, at, up, top, down, h) {
   return h * (1 - smoothstep((s - x2) / down));
 }
 
+function smoothstep(t) {
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return t * t * (3 - 2 * t);
+}
+
 function whoops(s, at, len, amp, freq, fade) {
   if (s <= at || s >= at + len) return 0;
   const env = Math.min(1, (s - at) / (fade || 6), (at + len - s) / (fade || 6));
   return amp * Math.sin((s - at) * freq) * Math.max(0, env);
 }
 
+// Sandsektion (anderer Grip, hellere Farbe)
 const SAND = [0.455, 0.53];
 
 export function surfaceAt(frac) {
@@ -189,22 +194,23 @@ export function surfaceAt(frac) {
 
 function featureHeight(s) {
   let h = 0;
-  h += bumpAt(s, 0.055 * L, 6, 0, 3, 0.9);
-  h += bumpAt(s, 0.085 * L, 9, 12, 10, 2.0);
-  h += bumpAt(s, 0.145 * L, 6, 0, 3, 1.2);
-  h += bumpAt(s, 0.165 * L, 7, 8, 9, 1.9);
-  h += whoops(s, 0.205 * L, 34, 0.34, 1.35);
-  h += bumpAt(s, 0.30 * L, 14, 5, 8, 2.9);
-  h += bumpAt(s, 0.375 * L, 10, 12, 10, 2.3);
-  h += bumpAt(s, 0.575 * L, 5, 2, 5, 1.1);
+  h += bumpAt(s, 0.055 * L, 6, 0, 3, 0.9);      // Kicker vor dem Sprung
+  h += bumpAt(s, 0.085 * L, 9, 12, 10, 2.0);    // Tabletop
+  h += bumpAt(s, 0.145 * L, 6, 0, 3, 1.2);      // Kicker
+  h += bumpAt(s, 0.165 * L, 7, 8, 9, 1.9);      // Landung Double
+  h += whoops(s, 0.205 * L, 34, 0.34, 1.35);    // Wellen
+  h += bumpAt(s, 0.30 * L, 14, 5, 8, 2.9);      // Step-up
+  h += bumpAt(s, 0.375 * L, 10, 12, 10, 2.3);   // grosser Tabletop
+  // 0.45 - 0.53 Sand, flach
+  h += bumpAt(s, 0.575 * L, 5, 2, 5, 1.1);      // Rhythm
   h += bumpAt(s, 0.60 * L, 5, 2, 5, 1.2);
   h += bumpAt(s, 0.625 * L, 5, 2, 5, 1.3);
-  h += whoops(s, 0.675 * L, 26, 0.30, 1.5);
-  h += bumpAt(s, 0.755 * L, 8, 5, 3, 2.4);
-  h += bumpAt(s, 0.815 * L, 7, 4, 7, 1.6);
+  h += whoops(s, 0.675 * L, 26, 0.30, 1.5);     // zweite Wellensektion
+  h += bumpAt(s, 0.755 * L, 8, 5, 3, 2.4);      // Step-down Kante
+  h += bumpAt(s, 0.815 * L, 7, 4, 7, 1.6);      // Dragonback
   h += bumpAt(s, 0.845 * L, 7, 4, 7, 1.6);
-  h += bumpAt(s, 0.905 * L, 9, 10, 10, 2.1);
-  h += bumpAt(s, 0.97 * L, 5, 0, 3, 0.8);
+  h += bumpAt(s, 0.905 * L, 9, 10, 10, 2.1);    // letzter Tabletop
+  h += bumpAt(s, 0.97 * L, 5, 0, 3, 0.8);       // Kicker in die Startgerade
   return h;
 }
 
@@ -219,6 +225,7 @@ export function groundHeight(x, z) {
     const flat = 1 - smoothstep((t01 - 0.72) / 0.28);
     h += featureHeight(t.s * L) * flat;
 
+    // Steilwand auf der Aussenseite der Kurve
     const c = t.curv;
     const strength = Math.min(2.6, Math.abs(c) * 42);
     if (strength > 0.15) {
@@ -235,6 +242,7 @@ export function groundHeight(x, z) {
     h += Math.sin(x * 0.3 + z * 0.21) * 0.22 * Math.min(1, off * 0.1);
   }
 
+  // Rand der Arena leicht anheben, damit nichts ins Nichts laeuft
   const edge = Math.max(0, (Math.abs(x) - (ARENA_X - 10)) / 10, (Math.abs(z) - (ARENA_Z - 8)) / 8);
   if (edge > 0) h += edge * edge * 1.6;
   return h;
@@ -250,15 +258,15 @@ function canvas(w, h) {
 function dirtTexture() {
   const c = canvas(256, 256);
   const g = c.getContext('2d');
-  g.fillStyle = '#6b5236';
+  g.fillStyle = '#8a6a45';
   g.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 5200; i++) {
     const x = Math.random() * 256, y = Math.random() * 256;
     const r = 0.5 + Math.random() * 2.1;
     const v = Math.random();
-    g.fillStyle = v < 0.4 ? 'rgba(42,30,19,0.34)'
-      : v < 0.76 ? 'rgba(140,111,76,0.30)'
-        : 'rgba(196,175,136,0.22)';
+    g.fillStyle = v < 0.4 ? 'rgba(70,52,33,0.22)'
+      : v < 0.76 ? 'rgba(168,136,96,0.26)'
+        : 'rgba(210,190,152,0.22)';
     g.beginPath();
     g.arc(x, y, r, 0, 6.2832);
     g.fill();
@@ -266,7 +274,7 @@ function dirtTexture() {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 8;
   return t;
 }
 
@@ -316,6 +324,21 @@ function bannerTexture(text, bg) {
   return t;
 }
 
+// Abendhimmel als Verlauf, damit ueber der Arena kein schwarzes Loch bleibt
+function skyGradient() {
+  const c = canvas(8, 256);
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, '#1b2942');
+  grd.addColorStop(0.55, '#33465f');
+  grd.addColorStop(1, '#5a6b80');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 8, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 // ------------------------------------------------------------------ Aufbau
 function buildDeck(scene, texture) {
   const X0 = -ARENA_X, X1 = ARENA_X, Z0 = -ARENA_Z, Z1 = ARENA_Z;
@@ -338,6 +361,7 @@ function buildDeck(scene, texture) {
       const t = trackInfo(x, z);
       const sand = surfaceAt(t.s) === 'sand' && t.dist < TRACK_HALF;
       const onTrack = t.dist < TRACK_HALF ? 1 : 0;
+      // Sand heller, Strecke etwas heller als das Umfeld
       const base = onTrack ? 1.0 : 0.82;
       colors[c++] = (sand ? 1.05 : 0.94) * base;
       colors[c++] = (sand ? 0.98 : 0.86) * base;
@@ -366,6 +390,7 @@ function buildDeck(scene, texture) {
   return mesh;
 }
 
+// Band direkt auf der Strecke (Fahrspur, Rillen, gelbe Randlinien)
 function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
   const cols = (sub || 4) + 1;
   const list = [];
@@ -388,12 +413,24 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
       positions[p++] = x;
       positions[p++] = groundHeight(x, z) + yOff;
       positions[p++] = z;
-      uvs[u++] = x / 6;
+      uvs[u++] = lat / 6;   // Querkoordinate statt Welt-X: sonst schmieren die Texturen in Kurven
       uvs[u++] = s.s / 6;
     }
   }
+  // Schrittweiten zwischen den Reihen: an Bruchstellen der Abtastung wuerden
+  // sonst lange Baender quer ueber die Arena gezogen.
+  const steps = [];
+  for (let k = 0; k < list.length - 1; k++) {
+    const a = SAMP[list[k]], b = SAMP[list[k + 1]];
+    steps.push(Math.hypot(a.x - b.x, a.z - b.z));
+  }
+  const sortedSteps = steps.slice().sort((x, y) => x - y);
+  const medianStep = sortedSteps[Math.floor(sortedSteps.length / 2)] || 0;
+  const maxStep = medianStep * 4 + 0.4;
+
   const idx = [];
   for (let k = 0; k < list.length - 1; k++) {
+    if (steps[k] > maxStep) continue;
     for (let j = 0; j < cols - 1; j++) {
       const a = k * cols + j, b = a + 1, c = a + cols, d = c + 1;
       idx.push(a, b, c, b, d, c);
@@ -409,6 +446,7 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
   return mesh;
 }
 
+// Tribuenen: Stufen rund um die Arena
 function buildStands(scene) {
   const concrete = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.9 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x5d646b, roughness: 0.95 });
@@ -426,6 +464,7 @@ function buildStands(scene) {
       const outset = ARENA_WALL + 1.0 + i * depth;
       const mat = i === 4 || i === 5 ? yellow : i % 3 === 0 ? concrete : dark;
       if (side === 0 || side === 1) {
+        // Nord/Sued
         const z = side === 0 ? -(ARENA_Z + outset) : (ARENA_Z + outset);
         push(0, y, z, ARENA_X * 2 + outset * 2, rise * 0.55, depth, mat);
       } else {
@@ -434,6 +473,7 @@ function buildStands(scene) {
       }
     }
   }
+  // obere dunkle Wand
   push(0, tiers * 0.55 + 3.2, -(ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
   push(0, tiers * 0.55 + 3.2, (ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
   push(-(ARENA_X + ARENA_WALL + tiers * 2.4), tiers * 0.55 + 3.2, 0, 1.2, 8, ARENA_Z * 2 + 40, dark);
@@ -462,9 +502,10 @@ function buildStands(scene) {
   }
 }
 
+// Banden rund um das Untergeschoss + Werbebanden an der Strecke
 function buildBoards(scene) {
-  const texA = sponsorTexture('MXFLOW \u2022 REDLINE RACER \u2022 MXC', '#2b2f7a', '#f2c518');
-  const texB = sponsorTexture('STARK \u2022 MOTO EXTREME \u2022 FLOW', '#3f2a7a', '#e0311f');
+  const texA = sponsorTexture('MXFLOW • REDLINE RACER • MXC', '#2b2f7a', '#f2c518');
+  const texB = sponsorTexture('STARK • MOTO EXTREME • FLOW', '#3f2a7a', '#e0311f');
   const geo = new THREE.PlaneGeometry(ARENA_X * 2, 2.2);
   const geoZ = new THREE.PlaneGeometry(ARENA_Z * 2, 2.2);
   const matA = new THREE.MeshStandardMaterial({ map: texA, roughness: 0.85, side: THREE.DoubleSide });
@@ -489,6 +530,7 @@ function buildBoards(scene) {
     scene.add(mesh);
   }
 
+  // Werbebanden direkt an der Strecke (aussen)
   const trackMat = new THREE.MeshStandardMaterial({ map: texB, roughness: 0.9, side: THREE.DoubleSide });
   const count = 34;
   const boardGeo = new THREE.PlaneGeometry(6.5, 1.15);
@@ -536,6 +578,7 @@ function buildGate(scene) {
     post.castShadow = true;
     scene.add(post);
   }
+  // Startlinie
   const line = new THREE.Mesh(
     new THREE.PlaneGeometry(TRACK_HALF * 2, 1.2),
     new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.8 })
@@ -573,6 +616,7 @@ function buildFloodlights(scene) {
 }
 
 function buildTunnel(scene) {
+  // Betonroehe in der Mitte, wie im Foto
   const mat = new THREE.MeshStandardMaterial({ color: 0x8d939a, roughness: 0.95 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x181b1f, roughness: 1 });
   const box = new THREE.BoxGeometry(10, 3.4, 6);
@@ -590,11 +634,17 @@ function buildTunnel(scene) {
 }
 
 export function buildTrack(scene) {
+  // Abendlicht statt schwarzem Loch: Himmel, Nebel und eine weiche Zusatzhelligkeit
+  scene.background = skyGradient();
+  scene.fog = new THREE.Fog(0x3a4a60, 130, 560);
+  scene.add(new THREE.HemisphereLight(0xa8c2e4, 0x5a4630, 0.55));
+
   const dirt = dirtTexture();
   buildDeck(scene, dirt);
 
+  // Fahrspur etwas heller und mit feineren Rillen
   const laneMat = new THREE.MeshStandardMaterial({
-    map: dirt.clone(), color: 0xc8a071, roughness: 0.96, metalness: 0,
+    map: dirt.clone(), color: 0xd2ad7e, roughness: 0.96, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   laneMat.map.repeat.set(1, 1);
@@ -602,14 +652,15 @@ export function buildTrack(scene) {
   if (lane) scene.add(lane);
 
   const rutMat = new THREE.MeshStandardMaterial({
-    color: 0x4a3620, roughness: 1, metalness: 0,
+    map: dirt.clone(), color: 0x8c6c4a, roughness: 1, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
   for (const off of [-1.6, 1.6]) {
-    const rut = buildStripe(off, 0.28, 0.05, rutMat, 2);
+    const rut = buildStripe(off, 0.2, 0.05, rutMat, 2);
     if (rut) scene.add(rut);
   }
 
+  // gelbe Randlinien wie auf dem Foto
   const yellowMat = new THREE.MeshStandardMaterial({
     color: 0xf2c518, roughness: 0.75,
     polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
@@ -625,6 +676,7 @@ export function buildTrack(scene) {
   buildFloodlights(scene);
   buildTunnel(scene);
 
+  // Reifenstapel an den Kurvenausgaengen
   const tyreGeo = new THREE.CylinderGeometry(0.6, 0.6, 0.32, 12);
   const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.95 });
   const tyres = new THREE.InstancedMesh(tyreGeo, tyreMat, 120);
