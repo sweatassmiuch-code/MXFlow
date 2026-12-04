@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { dirtMaps } from './ground.js';
+import { glowTexture } from './look.js';
+import { buildStands } from './stands.js';
 
 // ------------------------------------------------------------------ Grunddaten
 // Stadion-Arena mit geschlossenem Supercross-Rundkurs: lange Startgerade,
@@ -255,29 +258,6 @@ function canvas(w, h) {
   return c;
 }
 
-function dirtTexture() {
-  const c = canvas(256, 256);
-  const g = c.getContext('2d');
-  g.fillStyle = '#8a6a45';
-  g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 5200; i++) {
-    const x = Math.random() * 256, y = Math.random() * 256;
-    const r = 0.5 + Math.random() * 2.1;
-    const v = Math.random();
-    g.fillStyle = v < 0.4 ? 'rgba(70,52,33,0.22)'
-      : v < 0.76 ? 'rgba(168,136,96,0.26)'
-        : 'rgba(210,190,152,0.22)';
-    g.beginPath();
-    g.arc(x, y, r, 0, 6.2832);
-    g.fill();
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
-
 function sponsorTexture(label, bg, accent) {
   const c = canvas(512, 64);
   const g = c.getContext('2d');
@@ -325,7 +305,7 @@ function bannerTexture(text, bg) {
 }
 
 // ------------------------------------------------------------------ Aufbau
-function buildDeck(scene, texture) {
+function buildDeck(scene, dirt) {
   const X0 = -ARENA_X, X1 = ARENA_X, Z0 = -ARENA_Z, Z1 = ARENA_Z;
   const D = 1.5;
   const nx = Math.round((X1 - X0) / D) + 1;
@@ -341,8 +321,8 @@ function buildDeck(scene, texture) {
       positions[p++] = x;
       positions[p++] = groundHeight(x, z);
       positions[p++] = z;
-      uvs[u++] = x / 8;
-      uvs[u++] = z / 8;
+      uvs[u++] = x / 5;
+      uvs[u++] = z / 5;
       const t = trackInfo(x, z);
       const sand = surfaceAt(t.s) === 'sand' && t.dist < TRACK_HALF;
       const onTrack = t.dist < TRACK_HALF ? 1 : 0;
@@ -367,7 +347,9 @@ function buildDeck(scene, texture) {
   geo.setIndex(idx);
   geo.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({
-    map: texture, vertexColors: true, roughness: 0.97, metalness: 0,
+    map: dirt.map, normalMap: dirt.normal,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    vertexColors: true, roughness: 0.94, metalness: 0.02,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -398,8 +380,10 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
       positions[p++] = x;
       positions[p++] = groundHeight(x, z) + yOff;
       positions[p++] = z;
-      uvs[u++] = lat / 6;   // Querkoordinate statt Welt-X: sonst schmieren die Texturen in Kurven
-      uvs[u++] = s.s / 6;
+      // Weltkoordinaten: so laufen Boden und Baender durch dieselbe Textur und
+      // die schmalen Rillen werden nicht zu Schlieren gezogen.
+      uvs[u++] = x / 5;
+      uvs[u++] = z / 5;
     }
   }
   // Schrittweiten zwischen den Reihen: an Bruchstellen der Abtastung wuerden
@@ -431,66 +415,11 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
   return mesh;
 }
 
-// Tribuenen: Stufen rund um die Arena
-function buildStands(scene) {
-  const concrete = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.9 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x5d646b, roughness: 0.95 });
-  const yellow = new THREE.MeshStandardMaterial({ color: 0xf2c518, roughness: 0.8 });
-  const tiers = 11;
-  const box = new THREE.BoxGeometry(1, 1, 1);
-  const inst = [];
-  const push = (x, y, z, sx, sy, sz, mat) => inst.push({ x, y, z, sx, sy, sz, mat });
-
-  for (let side = 0; side < 4; side++) {
-    for (let i = 0; i < tiers; i++) {
-      const depth = 2.4;
-      const rise = 1.15;
-      const y = ARENA_WALL * 0.4 + i * rise * 0.5;
-      const outset = ARENA_WALL + 1.0 + i * depth;
-      const mat = i === 4 || i === 5 ? yellow : i % 3 === 0 ? concrete : dark;
-      if (side === 0 || side === 1) {
-        // Nord/Sued
-        const z = side === 0 ? -(ARENA_Z + outset) : (ARENA_Z + outset);
-        push(0, y, z, ARENA_X * 2 + outset * 2, rise * 0.55, depth, mat);
-      } else {
-        const x = side === 2 ? -(ARENA_X + outset) : (ARENA_X + outset);
-        push(x, y, 0, depth, rise * 0.55, ARENA_Z * 2 + outset * 2, mat);
-      }
-    }
-  }
-  // obere dunkle Wand
-  push(0, tiers * 0.55 + 3.2, -(ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
-  push(0, tiers * 0.55 + 3.2, (ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
-  push(-(ARENA_X + ARENA_WALL + tiers * 2.4), tiers * 0.55 + 3.2, 0, 1.2, 8, ARENA_Z * 2 + 40, dark);
-  push((ARENA_X + ARENA_WALL + tiers * 2.4), tiers * 0.55 + 3.2, 0, 1.2, 8, ARENA_Z * 2 + 40, dark);
-
-  const byMat = new Map();
-  for (const it of inst) {
-    if (!byMat.has(it.mat)) byMat.set(it.mat, []);
-    byMat.get(it.mat).push(it);
-  }
-  const m4 = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const v = new THREE.Vector3();
-  const sc = new THREE.Vector3();
-  for (const [mat, list] of byMat) {
-    const mesh = new THREE.InstancedMesh(box, mat, list.length);
-    list.forEach((it, i) => {
-      v.set(it.x, it.y, it.z);
-      sc.set(it.sx, it.sy, it.sz);
-      m4.compose(v, q, sc);
-      mesh.setMatrixAt(i, m4);
-    });
-    mesh.castShadow = false;
-    mesh.receiveShadow = true;
-    scene.add(mesh);
-  }
-}
 
 // Banden rund um das Untergeschoss + Werbebanden an der Strecke
 function buildBoards(scene) {
-  const texA = sponsorTexture('MXFLOW • REDLINE RACER • MXC', '#2b2f7a', '#f2c518');
-  const texB = sponsorTexture('STARK • MOTO EXTREME • FLOW', '#3f2a7a', '#e0311f');
+  const texA = sponsorTexture('MXFLOW • REDLINE RACER • MXC', '#132138', '#f2c518');
+  const texB = sponsorTexture('STARK • MOTO EXTREME • FLOW', '#4a1113', '#e0311f');
   const geo = new THREE.PlaneGeometry(ARENA_X * 2, 2.2);
   const geoZ = new THREE.PlaneGeometry(ARENA_Z * 2, 2.2);
   const matA = new THREE.MeshStandardMaterial({ map: texA, roughness: 0.85, side: THREE.DoubleSide });
@@ -587,6 +516,10 @@ function buildFloodlights(scene) {
     [-ARENA_X - 8, ARENA_Z + 8],
     [ARENA_X + 8, ARENA_Z + 8],
   ];
+  const glowMat = new THREE.SpriteMaterial({
+    map: glowTexture(), blending: THREE.AdditiveBlending, transparent: true,
+    depthWrite: false, opacity: 0.5, fog: false,
+  });
   for (const [x, z] of spots) {
     const pole = new THREE.Mesh(poleGeo, poleMat);
     pole.position.set(x, 15, z);
@@ -597,6 +530,10 @@ function buildFloodlights(scene) {
       head.rotation.x = 0.35;
       scene.add(head);
     }
+    const halo = new THREE.Sprite(glowMat);
+    halo.position.set(x, 30.4, z);
+    halo.scale.set(10, 6.5, 1);
+    scene.add(halo);
   }
 }
 
@@ -619,12 +556,14 @@ function buildTunnel(scene) {
 }
 
 export function buildTrack(scene) {
-  const dirt = dirtTexture();
+  const dirt = dirtMaps();
   buildDeck(scene, dirt);
 
   // Fahrspur etwas heller und mit feineren Rillen
   const laneMat = new THREE.MeshStandardMaterial({
-    map: dirt.clone(), color: 0xd2ad7e, roughness: 0.96, metalness: 0,
+    map: dirt.map.clone(), normalMap: dirt.normal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    color: 0xc9ab8a, roughness: 0.94, metalness: 0.02,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   laneMat.map.repeat.set(1, 1);
@@ -632,7 +571,8 @@ export function buildTrack(scene) {
   if (lane) scene.add(lane);
 
   const rutMat = new THREE.MeshStandardMaterial({
-    map: dirt.clone(), color: 0x8c6c4a, roughness: 1, metalness: 0,
+    map: dirt.map.clone(), normalMap: dirt.normal,
+    color: 0x8c6c4a, roughness: 1, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
   for (const off of [-1.6, 1.6]) {
@@ -650,7 +590,7 @@ export function buildTrack(scene) {
     if (line) scene.add(line);
   }
 
-  buildStands(scene);
+  buildStands(scene, ARENA_X, ARENA_Z, ARENA_WALL);
   buildBoards(scene);
   buildGate(scene);
   buildFloodlights(scene);
