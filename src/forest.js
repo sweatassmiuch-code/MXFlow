@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
-// Wald rund um die Strecke: Fichten, Laubbaeume, Buesche und Grasbueschel.
-// Alles als InstancedMesh, damit ein paar tausend Pflanzen nur wenige
-// Zeichenaufrufe kosten. Baeume nahe der Strecke werfen Schatten, der Rest
-// nicht - das halbiert den Schatten-Durchlauf, ohne dass man es am Bild sieht.
+// Wald rund um die Strecke: Fichten, Laub- und Birkenbaeume, Buesche, Farne
+// und Grasbueschel. Alles als InstancedMesh - ein paar tausend Pflanzen kosten
+// damit nur eine Handvoll Zeichenaufrufe. Der Wald beginnt erst weit hinter dem
+// Streckenrand, das Infield bleibt frei: eine Lichtung mit Waldkante drumherum.
 function seeded(seed) {
   let s = seed >>> 0;
   return () => {
@@ -12,33 +12,153 @@ function seeded(seed) {
   };
 }
 
-const SHADOW_RANGE = 26;
+function hash2(x, y) {
+  let h = (x | 0) * 374761393 + (y | 0) * 668265263;
+  h = (h ^ (h >> 13)) * 1274126177;
+  return ((h ^ (h >> 16)) >>> 0) / 4294967296;
+}
 
-// Eine Grasscholle als Textur: ein paar Halme auf durchsichtigem Grund.
-function tuftTexture() {
+function noise2(x, y) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy), b = hash2(ix + 1, iy);
+  const c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
+  return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
+}
+
+// ------------------------------------------------------------------ Texturen
+// Feines Blattwerk als Karte: bricht die glatten Kegel- und Kugelflaechen auf,
+// ohne dass Alpha-Test oder Overdraw dazukommt.
+function foliageTexture(base) {
+  const S = 256;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d');
+  const img = g.createImageData(S, S);
+  const d = img.data;
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const n = noise2(x / 22, y / 22) * 0.55 + noise2(x / 7, y / 7) * 0.3
+        + noise2(x / 2.4, y / 2.4) * 0.15;
+      const k = 0.62 + n * 0.75;
+      d[(y * S + x) * 4] = base[0] * k;
+      d[(y * S + x) * 4 + 1] = base[1] * k;
+      d[(y * S + x) * 4 + 2] = base[2] * k;
+      d[(y * S + x) * 4 + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
+// Farn und Gras: Halme bzw. Wedel auf durchsichtigem Grund
+function plantTexture(kind) {
   const c = document.createElement('canvas');
   c.width = 64;
   c.height = 128;
   const g = c.getContext('2d');
   g.clearRect(0, 0, 64, 128);
-  for (let i = 0; i < 14; i++) {
-    const x0 = 6 + Math.random() * 52;
-    const bend = (Math.random() - 0.5) * 34;
-    const h = 46 + Math.random() * 74;
-    g.beginPath();
-    g.moveTo(x0, 128);
-    g.quadraticCurveTo(x0 + bend * 0.4, 128 - h * 0.6, x0 + bend, 128 - h);
-    g.lineWidth = 1.6 + Math.random() * 2.2;
-    const shade = 112 + Math.random() * 74;
-    g.strokeStyle = 'rgb(' + Math.round(shade * 0.48) + ',' + Math.round(shade) + ',' + Math.round(shade * 0.36) + ')';
-    g.stroke();
+  if (kind === 'fern') {
+    for (let i = 0; i < 9; i++) {
+      const x0 = 6 + i * 6.5;
+      const bend = (i - 4) * 6;
+      const tipX = x0 + bend;
+      g.beginPath();
+      g.moveTo(32, 128);
+      g.quadraticCurveTo(32 + bend * 0.5, 70, tipX, 14);
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgb(96,134,64)';
+      g.stroke();
+      for (let k = 1; k < 9; k++) {
+        const t = k / 9;
+        const px = 32 + bend * 0.5 * t + (tipX - 32) * t * t;
+        const py = 128 - t * 112;
+        g.beginPath();
+        g.moveTo(px, py);
+        g.lineTo(px + (i % 2 ? 11 : -11), py - 6);
+        g.lineWidth = 2.6;
+        g.strokeStyle = 'rgb(112,152,74)';
+        g.stroke();
+      }
+    }
+  } else {
+    for (let i = 0; i < 15; i++) {
+      const x0 = 6 + Math.random() * 52;
+      const bend = (Math.random() - 0.5) * 34;
+      const h = 44 + Math.random() * 76;
+      g.beginPath();
+      g.moveTo(x0, 128);
+      g.quadraticCurveTo(x0 + bend * 0.4, 128 - h * 0.6, x0 + bend, 128 - h);
+      g.lineWidth = 1.6 + Math.random() * 2.2;
+      const shade = 116 + Math.random() * 74;
+      g.strokeStyle = 'rgb(' + Math.round(shade * 0.52) + ',' + Math.round(shade) + ',' + Math.round(shade * 0.4) + ')';
+      g.stroke();
+    }
   }
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
-// Helligkeitsverlauf entlang der Hoehe als Vertexfarbe (unten dunkel).
+// ------------------------------------------------------------------ Geometrie
+function mergeGeos(list) {
+  let vc = 0, ic = 0;
+  for (const g of list) {
+    vc += g.attributes.position.count;
+    // Kugelgeometrien sind nicht indiziert, Kegel und Zylinder schon
+    ic += g.index ? g.index.count : g.attributes.position.count;
+  }
+  const pos = new Float32Array(vc * 3);
+  const nor = new Float32Array(vc * 3);
+  const uvs = new Float32Array(vc * 2);
+  const index = vc > 65535 ? new Uint32Array(ic) : new Uint16Array(ic);
+  let vo = 0, io = 0;
+  for (const g of list) {
+    const p = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv, ix = g.index;
+    pos.set(p.array, vo * 3);
+    nor.set(n.array, vo * 3);
+    if (uv) uvs.set(uv.array, vo * 2);
+    if (ix) {
+      for (let i = 0; i < ix.count; i++) index[io + i] = ix.array[i] + vo;
+      io += ix.count;
+    } else {
+      for (let i = 0; i < p.count; i++) index[io + i] = i + vo;
+      io += p.count;
+    }
+    vo += p.count;
+    g.dispose();
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  out.setIndex(new THREE.BufferAttribute(index, 1));
+  return out;
+}
+
+function cone(r, h, y, segs) {
+  const g = new THREE.ConeGeometry(r, h, segs || 8, 1, true);
+  g.translate(0, y + h * 0.5, 0);
+  return g;
+}
+
+function trunk(top, bottom, h) {
+  return new THREE.CylinderGeometry(top, bottom, h, 6, 1, true).translate(0, h * 0.5, 0);
+}
+
+function lobe(r, x, y, z, sx, sy) {
+  const g = new THREE.IcosahedronGeometry(r, 0);
+  g.scale(sx || 1, sy || 1, sx || 1);
+  g.translate(x, y, z);
+  return g;
+}
+
+// Helligkeit von unten nach oben als Vertexfarbe: billige Verschattung
 function tintByHeight(geo, lo, hi, kLo, kHi) {
   const p = geo.attributes.position;
   const colors = new Float32Array(p.count * 3);
@@ -52,10 +172,70 @@ function tintByHeight(geo, lo, hi, kLo, kHi) {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
-function tuftGeometry() {
+// Alle Baumgeometrien sind auf Hoehe 1 normiert und werden mit der Baumhoehe
+// skaliert - Stammdurchmesser und Kronenbreite stehen also im echten Verhaeltnis
+// zur Hoehe (eine 15-m-Fichte hat rund 6 m Kronenbreite).
+
+// Fichte: vier Etagen, nach oben schmaler - die Silhouette eines echten Baums
+function firGeo(detail) {
+  const parts = [trunk(0.013, 0.03, 0.46)];
+  if (detail > 1) {
+    parts.push(cone(0.25, 0.36, 0.10, 8));
+    parts.push(cone(0.21, 0.33, 0.31, 8));
+    parts.push(cone(0.16, 0.30, 0.53, 8));
+    parts.push(cone(0.10, 0.27, 0.73, 7));
+  } else {
+    parts.push(cone(0.25, 0.58, 0.14, 6));
+    parts.push(cone(0.15, 0.42, 0.56, 6));
+  }
+  const g = mergeGeos(parts);
+  tintByHeight(g, 0.1, 1.05, 0.55, 1.0);
+  return g;
+}
+
+// Laubbaum: drei versetzte Kronen statt einer Kugel
+function broadGeo(detail) {
+  const parts = [trunk(0.018, 0.033, 0.58)];
+  if (detail > 1) {
+    parts.push(lobe(0.20, 0.17, 0.66, 0.10, 1, 0.85));
+    parts.push(lobe(0.27, 0, 0.78, 0, 1, 0.9));
+    parts.push(lobe(0.18, -0.15, 0.70, -0.11, 1, 0.8));
+  } else {
+    parts.push(lobe(0.30, 0, 0.74, 0, 1, 0.86));
+  }
+  const g = mergeGeos(parts);
+  tintByHeight(g, 0.2, 1.05, 0.5, 1.0);
+  return g;
+}
+
+// Birke: heller duenner Stamm, luftige Krone
+function birchGeo(detail) {
+  const parts = [trunk(0.009, 0.016, 0.70)];
+  if (detail > 1) {
+    parts.push(lobe(0.19, 0, 0.84, 0, 0.85, 1.15));
+    parts.push(lobe(0.13, 0.11, 0.72, 0.08, 1, 1.1));
+    parts.push(lobe(0.12, -0.10, 0.76, -0.07, 1, 1.05));
+  } else {
+    parts.push(lobe(0.20, 0, 0.82, 0, 0.85, 1.1));
+  }
+  const g = mergeGeos(parts);
+  tintByHeight(g, 0.2, 1.05, 0.72, 1.0);
+  return g;
+}
+
+function bushGeo() {
+  const g = mergeGeos([
+    lobe(1, 0, 0.55, 0, 1.1, 0.8),
+    lobe(0.66, 0.68, 0.36, 0.38, 1.1, 0.72),
+  ]);
+  // ohne Vertexfarbe liest der Shader Null und der Busch wird schwarz
+  tintByHeight(g, 0, 1.1, 0.55, 1.05);
+  return g;
+}
+
+function plantGeo(w, h) {
   const g = new THREE.BufferGeometry();
   const pos = [], uv = [], idx = [];
-  const w = 0.52, h = 0.66;
   const dirs = [[1, 0], [0, 1]];
   for (let k = 0; k < dirs.length; k++) {
     const d = dirs[k];
@@ -74,56 +254,77 @@ function tuftGeometry() {
   return g;
 }
 
+// ------------------------------------------------------------------ Aufbau
+const NEAR_RANGE = 42;        // bis hierher volle Baumdetails und Schatten
+
 export function buildForest(scene, o) {
   const rnd = seeded(20261204);
-  const { groundHeight, trackInfo, TRACK_HALF, ARENA_X, ARENA_Z } = o;
+  const { groundHeight, trackInfo, insideLoop, TRACK_HALF, ARENA_X, ARENA_Z } = o;
 
-  const near = { spruce: [], broad: [], bush: [] };
-  const far = { spruce: [], broad: [], bush: [] };
-  const tufts = [];
+  const firs = [], broads = [], birches = [], bushes = [], ferns = [], tufts = [];
+  const maxX = ARENA_X - 3, maxZ = ARENA_Z - 3;
 
-  const maxX = ARENA_X - 10, maxZ = ARENA_Z - 10;
-  for (let i = 0; i < 14000; i++) {
-    if (near.spruce.length + far.spruce.length + near.broad.length + far.broad.length > 1300) break;
+  for (let i = 0; i < 60000 && firs.length + broads.length + birches.length < 2200; i++) {
     const x = (rnd() * 2 - 1) * maxX;
     const z = (rnd() * 2 - 1) * maxZ;
     const d = trackInfo(x, z).dist;
-    if (d < TRACK_HALF + 4.2) continue;
+    if (d < TRACK_HALF + 15) continue;              // Wiese neben der Strecke bleibt frei
+    const edge = Math.min(ARENA_X - Math.abs(x), ARENA_Z - Math.abs(z));
     const y = groundHeight(x, z);
     const roll = rnd();
-    const set = d < SHADOW_RANGE ? near : far;
 
-    // direkt am Streckenrand nur niedriges Gebuesch, damit man die Linie sieht
-    if (d < TRACK_HALF + 9 && roll < 0.75) {
-      set.bush.push({ x, y, z, s: 0.7 + rnd() * 1.1, rot: rnd() * 6.28, c: rnd() });
+    // Infield: offene Lichtung, nur am Rand ein paar Baeume
+    if (insideLoop(x, z) && d < TRACK_HALF + 34 && edge > 24) continue;
+
+    // Dichte aus Rauschen: lichte Stellen und dichter Wald im Wechsel
+    let dens = 0.30 + 0.70 * noise2(x * 0.017, z * 0.017);
+    if (edge < 34) dens = 1;                         // Waldkante zum Kartenrand
+    if (rnd() > dens) continue;
+
+    if (d < TRACK_HALF + 22 && roll < 0.5 && bushes.length < 600) {
+      bushes.push({ x, y, z, s: 0.8 + rnd() * 1.1, rot: rnd() * 6.28, c: rnd() });
       continue;
     }
-    const item = { x, y, z, s: 0.72 + rnd() * 0.75, rot: rnd() * 6.28, c: rnd() };
-    if (roll < 0.62) set.spruce.push(item); else set.broad.push(item);
+    const item = { x, y, z, rot: rnd() * 6.28, c: rnd(), d };
+    if (roll < 0.50) { item.h = 8 + rnd() * 8; firs.push(item); }
+    else if (roll < 0.80) { item.h = 7 + rnd() * 8; broads.push(item); }
+    else { item.h = 7 + rnd() * 6; birches.push(item); }
   }
 
-  // Grasbueschel am Rand der Fahrspur: ein Draw-Call, kein Schatten
-  for (let i = 0; i < 9000 && tufts.length < 1400; i++) {
-    const x = (rnd() * 2 - 1) * (ARENA_X - 40);
-    const z = (rnd() * 2 - 1) * (ARENA_Z - 34);
+  // Unterwuchs direkt an der Strecke: Gras und Farne, keine Schatten
+  for (let i = 0; i < 20000 && tufts.length < 1500; i++) {
+    const x = (rnd() * 2 - 1) * (ARENA_X - 6);
+    const z = (rnd() * 2 - 1) * (ARENA_Z - 6);
     const d = trackInfo(x, z).dist;
-    if (d < TRACK_HALF + 0.3 || d > TRACK_HALF + 6.5) continue;
-    tufts.push({ x, y: groundHeight(x, z), z, s: 0.5 + rnd() * 0.62, rot: rnd() * 6.28, c: rnd() });
+    if (d < TRACK_HALF + 0.25 || d > TRACK_HALF + 9) continue;
+    tufts.push({ x, y: groundHeight(x, z), z, s: 0.55 + rnd() * 0.7, rot: rnd() * 6.28, c: rnd() });
+  }
+  for (let i = 0; i < 20000 && ferns.length < 900; i++) {
+    const x = (rnd() * 2 - 1) * (ARENA_X - 4);
+    const z = (rnd() * 2 - 1) * (ARENA_Z - 4);
+    const d = trackInfo(x, z).dist;
+    if (d < TRACK_HALF + 8 || d > TRACK_HALF + 46) continue;
+    ferns.push({ x, y: groundHeight(x, z), z, s: 0.55 + rnd() * 0.65, rot: rnd() * 6.28, c: rnd() });
   }
 
-  const trunkGeo = new THREE.CylinderGeometry(0.11, 0.24, 1, 5);
-  trunkGeo.translate(0, 0.5, 0);
-  const coneGeo = new THREE.ConeGeometry(1, 1, 10);
-  coneGeo.translate(0, 0.5, 0);
-  const ballGeo = new THREE.IcosahedronGeometry(1, 1);
+  const leafMap = foliageTexture([168, 186, 138]);
+  const barkMap = foliageTexture([196, 172, 140]);
+  const leafMat = new THREE.MeshStandardMaterial({
+    map: leafMap, color: 0xffffff, roughness: 0.92, metalness: 0, vertexColors: true,
+  });
+  const barkMat = new THREE.MeshStandardMaterial({
+    map: barkMap, color: 0xffffff, roughness: 0.95, metalness: 0, vertexColors: true,
+  });
+  const bushMat = new THREE.MeshStandardMaterial({
+    map: leafMap, color: 0xffffff, roughness: 0.95, metalness: 0, vertexColors: true,
+  });
 
-  // Kronen von unten dunkler: billige Verschattung, kostet nichts zur Laufzeit
-  tintByHeight(coneGeo, 0, 1, 0.58, 1.0);
-  tintByHeight(ballGeo, -1, 1, 0.46, 1.0);
-
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 });
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0, vertexColors: true });
-  const bushMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.95, metalness: 0 });
+  const nearFir = firGeo(2), farFir = firGeo(1);
+  const nearBroad = broadGeo(2), farBroad = broadGeo(1);
+  const nearBirch = birchGeo(2), farBirch = birchGeo(1);
+  const shrub = bushGeo();
+  const tuftG = plantGeo(0.52, 0.66);
+  const fernG = plantGeo(1.1, 0.95);
 
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
@@ -132,119 +333,100 @@ export function buildForest(scene, o) {
   const col = new THREE.Color();
   const up = new THREE.Vector3(0, 1, 0);
 
-  function buildLayer(set, shadow) {
-    const treeCount = set.spruce.length + set.broad.length;
-    if (treeCount === 0 && set.bush.length === 0) return;
-    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, treeCount));
-    const conifers = new THREE.InstancedMesh(coneGeo, leafMat, Math.max(1, set.spruce.length * 2));
-    const leafs = new THREE.InstancedMesh(ballGeo, leafMat, Math.max(1, set.broad.length * 2));
-    const shrub = new THREE.InstancedMesh(ballGeo, bushMat, Math.max(1, set.bush.length));
-
-    let ti = 0;
-    set.spruce.forEach((t, i) => {
-      const h = (7 + t.s * 6);
-      q.setFromAxisAngle(up, t.rot);
-      pos.set(t.x, t.y - 0.2, t.z);
-      scl.set(0.85 + t.s * 0.45, h * 0.55, 0.85 + t.s * 0.45);
-      m4.compose(pos, q, scl);
-      trunks.setMatrixAt(ti++, m4);
-      // Nadelbaum in zwei Etagen: unten breite Aeste, oben die Spitze
-      col.setHSL(0.30 + t.c * 0.05, 0.34 + t.c * 0.14, 0.09 + t.c * 0.06);
-      pos.set(t.x, t.y + h * 0.24, t.z);
-      scl.set(1.45 + t.s * 1.15, h * 0.55, 1.45 + t.s * 1.15);
-      m4.compose(pos, q, scl);
-      conifers.setMatrixAt(i * 2, m4);
-      conifers.setColorAt(i * 2, col);
-      pos.set(t.x, t.y + h * 0.52, t.z);
-      scl.set(1.0 + t.s * 0.75, h * 0.48, 1.0 + t.s * 0.75);
-      m4.compose(pos, q, scl);
-      conifers.setMatrixAt(i * 2 + 1, m4);
-      col.setHSL(0.30 + t.c * 0.05, 0.36 + t.c * 0.14, 0.11 + t.c * 0.07);
-      conifers.setColorAt(i * 2 + 1, col);
-      col.setHSL(0.07, 0.34, 0.085 + t.c * 0.035);
-      trunks.setColorAt(ti - 1, col);
-    });
-
-    set.broad.forEach((t, i) => {
-      const h = (6 + t.s * 6);
-      q.setFromAxisAngle(up, t.rot);
-      pos.set(t.x, t.y - 0.2, t.z);
-      scl.set(0.85 + t.s * 0.4, h * 0.62, 0.85 + t.s * 0.4);
-      m4.compose(pos, q, scl);
-      trunks.setMatrixAt(ti++, m4);
-      // Laubbaum: zwei versetzte Kronen, damit die Silhouette nicht kugelrund ist
-      const r = 1.9 + t.s * 1.5;
-      col.setHSL(0.23 + t.c * 0.07, 0.42 + t.c * 0.16, 0.17 + t.c * 0.11);
-      pos.set(t.x, t.y + h * 0.82, t.z);
-      scl.set(r, r * 0.8, r);
-      m4.compose(pos, q, scl);
-      leafs.setMatrixAt(i * 2, m4);
-      leafs.setColorAt(i * 2, col);
-      col.setHSL(0.24 + t.c * 0.07, 0.44 + t.c * 0.16, 0.2 + t.c * 0.1);
-      pos.set(t.x + Math.cos(t.rot) * r * 0.5, t.y + h * 0.64, t.z + Math.sin(t.rot) * r * 0.5);
-      scl.set(r * 0.72, r * 0.6, r * 0.72);
-      m4.compose(pos, q, scl);
-      leafs.setMatrixAt(i * 2 + 1, m4);
-      leafs.setColorAt(i * 2 + 1, col);
-      col.setHSL(0.08, 0.32, 0.1 + t.c * 0.04);
-      trunks.setColorAt(ti - 1, col);
-    });
-
-    set.bush.forEach((b, i) => {
-      q.setFromAxisAngle(up, b.rot);
-      pos.set(b.x, b.y + b.s * 0.3, b.z);
-      scl.set(b.s * 1.15, b.s * 0.7, b.s * 1.15);
-      m4.compose(pos, q, scl);
-      shrub.setMatrixAt(i, m4);
-      col.setHSL(0.25 + b.c * 0.08, 0.42 + b.c * 0.18, 0.14 + b.c * 0.12);
-      shrub.setColorAt(i, col);
-    });
-
-    trunks.count = ti;
-    conifers.count = set.spruce.length * 2;
-    leafs.count = set.broad.length * 2;
-    shrub.count = set.bush.length;
-
-    for (const m of [trunks, conifers, leafs, shrub]) {
-      m.instanceMatrix.needsUpdate = true;
-      if (m.instanceColor) m.instanceColor.needsUpdate = true;
-      m.castShadow = shadow;
-      m.receiveShadow = true;
-      m.matrixAutoUpdate = false;
-      m.computeBoundingSphere();
-      scene.add(m);
+  function place(list, geoNear, geoFar, matNear, hue, sat, litBase) {
+    // zwei Ebenen: nah mit Details und Schatten, fern grob ohne Schatten
+    const nearList = [], farList = [];
+    for (const t of list) {
+      if (t.d < NEAR_RANGE) nearList.push(t); else farList.push(t);
+    }
+    const groups = [
+      { items: nearList, geo: geoNear, shadow: true },
+      { items: farList, geo: geoFar, shadow: false },
+    ];
+    for (const grp of groups) {
+      if (!grp.items.length) continue;
+      const mesh = new THREE.InstancedMesh(grp.geo, matNear, grp.items.length);
+      grp.items.forEach((t, i) => {
+        q.setFromAxisAngle(up, t.rot);
+        pos.set(t.x, t.y - 0.25, t.z);
+        const w = t.h * (0.86 + t.c * 0.3);
+        scl.set(w, t.h, w);
+        m4.compose(pos, q, scl);
+        mesh.setMatrixAt(i, m4);
+        col.setHSL(hue + t.c * 0.045, sat + t.c * 0.14, litBase + t.c * 0.1);
+        mesh.setColorAt(i, col);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      mesh.castShadow = grp.shadow;
+      mesh.receiveShadow = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.computeBoundingSphere();
+      scene.add(mesh);
     }
   }
 
-  buildLayer(near, true);
-  buildLayer(far, false);
+  place(firs, nearFir, farFir, leafMat, 0.29, 0.30, 0.10);
+  place(broads, nearBroad, farBroad, leafMat, 0.23, 0.38, 0.16);
+  place(birches, nearBirch, farBirch, leafMat, 0.22, 0.26, 0.24);
 
-  const tuftMat = new THREE.MeshLambertMaterial({
-    map: tuftTexture(), alphaTest: 0.42, side: THREE.DoubleSide, color: 0xffffff,
-  });
-  const grass = new THREE.InstancedMesh(tuftGeometry(), tuftMat, Math.max(1, tufts.length));
-  tufts.forEach((t, i) => {
-    q.setFromAxisAngle(up, t.rot);
-    pos.set(t.x, t.y - 0.02, t.z);
-    scl.set(t.s, t.s * (0.85 + t.c * 0.5), t.s);
+  // Buesche
+  const bushMesh = new THREE.InstancedMesh(shrub, bushMat, Math.max(1, bushes.length));
+  bushes.forEach((b, i) => {
+    q.setFromAxisAngle(up, b.rot);
+    pos.set(b.x, b.y + b.s * 0.25, b.z);
+    scl.set(b.s * 1.3, b.s * 0.8, b.s * 1.3);
     m4.compose(pos, q, scl);
-    grass.setMatrixAt(i, m4);
-    // Instanzfarbe multipliziert die Textur: hell halten, sonst wird das Gras schwarz
-    col.setHSL(0.24 + t.c * 0.07, 0.28 + t.c * 0.14, 0.78 + t.c * 0.18);
-    grass.setColorAt(i, col);
+    bushMesh.setMatrixAt(i, m4);
+    col.setHSL(0.25 + b.c * 0.07, 0.40 + b.c * 0.16, 0.13 + b.c * 0.11);
+    bushMesh.setColorAt(i, col);
   });
-  grass.count = tufts.length;
-  grass.instanceMatrix.needsUpdate = true;
-  if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
-  grass.castShadow = false;
-  grass.receiveShadow = false;
-  grass.matrixAutoUpdate = false;
-  grass.computeBoundingSphere();
-  scene.add(grass);
+  bushMesh.count = bushes.length;
+  bushMesh.instanceMatrix.needsUpdate = true;
+  if (bushMesh.instanceColor) bushMesh.instanceColor.needsUpdate = true;
+  bushMesh.castShadow = false;
+  bushMesh.receiveShadow = true;
+  bushMesh.matrixAutoUpdate = false;
+  bushMesh.computeBoundingSphere();
+  scene.add(bushMesh);
+
+  // Farne und Grasbueschel: ein Draw-Call je Art, kein Schatten
+  const plantMat = new THREE.MeshLambertMaterial({
+    map: plantTexture('grass'), alphaTest: 0.45, side: THREE.DoubleSide, color: 0xffffff,
+  });
+  const fernMat = new THREE.MeshLambertMaterial({
+    map: plantTexture('fern'), alphaTest: 0.45, side: THREE.DoubleSide, color: 0xffffff,
+  });
+
+  function scatter(list, geo, mat, tint) {
+    const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length));
+    list.forEach((t, i) => {
+      q.setFromAxisAngle(up, t.rot);
+      pos.set(t.x, t.y - 0.03, t.z);
+      scl.set(t.s, t.s * (0.85 + t.c * 0.5), t.s);
+      m4.compose(pos, q, scl);
+      mesh.setMatrixAt(i, m4);
+      col.setHSL(tint[0] + t.c * 0.07, tint[1] + t.c * 0.14, tint[2] + t.c * 0.16);
+      mesh.setColorAt(i, col);
+    });
+    mesh.count = list.length;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+    return mesh;
+  }
+
+  const fernsMesh = scatter(ferns, fernG, fernMat, [0.24, 0.30, 0.62]);
+  const tuftsMesh = scatter(tufts, tuftG, plantMat, [0.24, 0.26, 0.80]);
 
   return {
-    trees: near.spruce.length + far.spruce.length + near.broad.length + far.broad.length,
-    near: near.spruce.length + near.broad.length,
+    trees: firs.length + broads.length + birches.length,
+    near: firs.length + broads.length + birches.length,
     tufts: tufts.length,
+    plants: [fernsMesh, tuftsMesh],
   };
 }
