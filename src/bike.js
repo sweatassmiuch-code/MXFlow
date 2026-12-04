@@ -76,26 +76,6 @@ export function spinWheels(bike, radians) {
 
 // ---------------------------------------------------------------- Geometrie-Hilfen
 
-// Ecken-Index aufbauen: pro Dreiecks-Ecke ein Eintrag, dabei gleiche Positionen
-// zusammenfassen (Draco liefert je nach Datei unindizierte Puffer).
-function buildCornerIndex(geom) {
-  const pos = geom.attributes.position;
-  const src = geom.index ? geom.index.array : null;
-  const corners = src ? src.length : pos.count;
-  const map = new Map();
-  const out = new Uint32Array(corners);
-  for (let i = 0; i < corners; i++) {
-    const v = src ? src[i] : i;
-    const key = Math.round(pos.getX(v) * 1000) + '|' +
-      Math.round(pos.getY(v) * 1000) + '|' +
-      Math.round(pos.getZ(v) * 1000);
-    let id = map.get(key);
-    if (id === undefined) { id = v; map.set(key, id); }
-    out[i] = id;
-  }
-  return out;
-}
-
 function subGeometry(src, tris) {
   const g = new THREE.BufferGeometry();
   for (const key in src.attributes) g.setAttribute(key, src.attributes[key]);
@@ -103,72 +83,114 @@ function subGeometry(src, tris) {
   return g;
 }
 
-// Die Meshy-Datei hat alles zu einem Knoten verschweisst. Hier wird geprueft,
-// ob im Rad-Knoten Teile stecken, die nicht zum Rad gehoeren (Gabelholm,
-// Radabdeckung): die Radmitte liegt in der Mitte der Reifenbreite, der tiefste
-// Punkt ist die Reifenunterseite. Alles, was radial ueber den Reifen
-// hinausragt, bleibt starr an der Karosserie.
-function splitForkFromWheel(node) {
+// Der Meshy-Knoten enthaelt Rad, Gabelholme, Bremssattel und Kettenspanner in
+// einer einzigen Flaeche. Getrennt wird ueber die Radmittelebene: Reifen, Felge,
+// Speichen, Nabe und Bremsscheibe liegen dicht an z = 0, Gabel und Sattel stehen
+// deutlich daneben. Ein Dreieck bleibt starr, sobald eine Ecke auslenkt - sonst
+// zerreisst die Trennkante und es flattern Splitter mit.
+export function splitWheelStatic(node) {
   const geom = node.geometry;
   const pos = geom.attributes.position;
   if (!pos) return null;
+  const index = geom.index ? geom.index.array : null;
+  const triCount = (index ? index.length : pos.count) / 3;
+  if (!triCount) return null;
 
-  geom.computeBoundingBox();
-  const bb = geom.boundingBox;
-  const rx = (bb.max.x - bb.min.x) / 2;
-  if (!(rx > 0.05)) return null;
-  const cx = (bb.min.x + bb.max.x) / 2;
-  const cy = bb.min.y + rx;
-
-  const index = buildCornerIndex(geom);
-  const triCount = index.length / 3;
-
-  const parent = new Uint32Array(pos.count);
-  for (let i = 0; i < parent.length; i++) parent[i] = i;
-  const find = (a) => {
-    while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; }
-    return a;
-  };
-  const union = (a, b) => {
-    a = find(a); b = find(b);
-    if (a !== b) parent[b] = a;
-  };
-  for (let t = 0; t < triCount; t++) {
-    const a = index[t * 3], b = index[t * 3 + 1], c = index[t * 3 + 2];
-    union(a, b); union(b, c);
-  }
-
-  const radius = new Float32Array(pos.count);
+  // Achse ist der Knotenursprung, R der Reifenradius
+  let R = 0;
   for (let i = 0; i < pos.count; i++) {
-    radius[i] = Math.hypot(pos.getX(i) - cx, pos.getY(i) - cy);
+    const r = Math.hypot(pos.getX(i), pos.getY(i));
+    if (r > R) R = r;
   }
+  if (!(R > 0.05)) return null;
+  const limit = Math.max(0.05, R * 0.19);
 
-  const compMax = new Float32Array(pos.count);
-  for (let i = 0; i < pos.count; i++) {
-    const r = find(i);
-    if (radius[i] > compMax[r]) compMax[r] = radius[i];
-  }
-
-  const limit = rx * 1.02;
-  const wheelTris = [];
-  const staticTris = [];
+  const spin = [];
+  const rigid = [];
   for (let t = 0; t < triCount; t++) {
-    const root = find(index[t * 3]);
-    const dst = compMax[root] <= limit ? wheelTris : staticTris;
-    dst.push(index[t * 3], index[t * 3 + 1], index[t * 3 + 2]);
+    const a = index ? index[t * 3] : t * 3;
+    const b = index ? index[t * 3 + 1] : t * 3 + 1;
+    const c = index ? index[t * 3 + 2] : t * 3 + 2;
+    const out = Math.max(Math.abs(pos.getZ(a)), Math.abs(pos.getZ(b)), Math.abs(pos.getZ(c)));
+    const dst = out > limit ? rigid : spin;
+    dst.push(a, b, c);
   }
-  if (!staticTris.length || !wheelTris.length) return null;
+  if (!rigid.length || !spin.length) return null;
 
-  node.geometry = subGeometry(geom, wheelTris);
+  node.geometry = subGeometry(geom, spin);
   node.geometry.computeBoundingBox();
 
-  const rest = new THREE.Mesh(subGeometry(geom, staticTris), node.material);
-  rest.name = node.name + '-static';
+  const rest = new THREE.Mesh(subGeometry(geom, rigid), node.material);
+  rest.name = node.name + '-rigid';
   rest.castShadow = true;
   rest.receiveShadow = true;
   rest.applyMatrix4(node.matrix);
   rest.matrixAutoUpdate = true;
-  return { mesh: rest, radius: rx, staticTris: staticTris.length / 3 };
+  return { mesh: rest, radius: R, rigidTris: rigid.length / 3, spinTris: spin.length / 3 };
+}
+
+// Das Meshy-Modell bringt nur eine Albedo mit (Rauheit 0.62 / Metall 0.25 fuer
+// alles). Aus der Albedo wird eine Karte fuer Rauheit (G), Metall (B) und
+// Klarlack (R) abgeleitet: Chrom glaenzt, Lack bekommt Klarlack, Gummi bleibt
+// stumpf. Ohne das sieht das Bike unter dem neuen Licht wie Plastik aus.
+function deriveSurfaceMaps(tex) {
+  const img = tex && tex.image;
+  if (!img || !img.width) return null;
+  const S = 512;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, S, S);
+  const src = g.getImageData(0, 0, S, S);
+  const out = g.createImageData(S, S);
+  const d = src.data, o = out.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i] / 255, gg = d[i + 1] / 255, b = d[i + 2] / 255;
+    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    const chroma = mx - mn;
+    const luma = 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+    let rough, metal, coat;
+    if (chroma > 0.09) { rough = 0.32; metal = 0.18; coat = 0.95; }      // Lack
+    else if (luma > 0.74) { rough = 0.44; metal = 0.05; coat = 0.7; }    // weisser Kunststoff
+    else if (luma > 0.32) { rough = 0.26; metal = 0.95; coat = 0.25; }   // Alu, Chrom
+    else { rough = 0.86; metal = 0.02; coat = 0.0; }                     // Gummi, Schwarzplastik
+    const n = (Math.random() - 0.5) * 0.05;
+    o[i] = Math.round(coat * 255);
+    o[i + 1] = Math.round(Math.min(1, Math.max(0, rough + n)) * 255);
+    o[i + 2] = Math.round(metal * 255);
+    o[i + 3] = 255;
+  }
+  g.putImageData(out, 0, 0);
+  const t = new THREE.CanvasTexture(cv);
+  t.flipY = tex.flipY;
+  t.colorSpace = THREE.NoColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function upgradeMaterials(model) {
+  const cache = new Map();
+  model.traverse((n) => {
+    if (!n.isMesh || !n.material) return;
+    const old = n.material;
+    let mat = cache.get(old);
+    if (!mat) {
+      const surf = deriveSurfaceMaps(old.map);
+      mat = new THREE.MeshPhysicalMaterial({
+        map: old.map || null,
+        color: old.color ? old.color.clone() : new THREE.Color(0xffffff),
+        roughness: 1, metalness: 1,
+        roughnessMap: surf, metalnessMap: surf, clearcoatMap: surf,
+        clearcoat: 1, clearcoatRoughness: 0.16,
+        envMapIntensity: 1.35,
+        side: THREE.FrontSide,
+      });
+      if (!surf) { mat.roughness = 0.55; mat.metalness = 0.35; mat.clearcoat = 0.3; }
+      cache.set(old, mat);
+    }
+    n.material = mat;
+    if (old.dispose) old.dispose();
+  });
 }
 
 // Fusrasten aus der Karosserie schaetzen: die breiteste Stelle auf Hoehe der
@@ -225,20 +247,22 @@ export function loadBikeModel(bike, parent, url, options) {
     });
 
     const points = defaultPoints();
+    // starre Teile aus den Rad-Knoten loesen
     const splitInfo = [];
     for (const node of wheelNodes) {
       node.updateMatrix();
-      const split = splitForkFromWheel(node);
+      const split = splitWheelStatic(node);
       if (split) {
         if (node.parent) node.parent.add(split.mesh);
         if (split.radius > points.wheelRadius * 0.9) points.wheelRadius = split.radius;
         splitInfo.push({
           node: node.name,
-          staticTris: split.staticTris,
+          rigidTris: split.rigidTris,
           radius: +split.radius.toFixed(3),
         });
       }
     }
+    upgradeMaterials(model);
     window.__bikeSplit = {
       splitInfo,
       pegs: points.pegs.map((p) => [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)]),
