@@ -93,3 +93,40 @@ export function dirtMaps() {
 
   return { map, normal };
 }
+
+// Waldboden neben der Strecke: Gras, trockene Stellen, feine Halme.
+export function grassMaps() {
+  const n1 = tileNoise(53, 10), n2 = tileNoise(151, 34), n3 = tileNoise(223, 96), n4 = tileNoise(89, 220);
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d');
+  const img = g.createImageData(S, S);
+  const d = img.data;
+  let seed = 777;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      const a = n1(u, v), b = n2(u, v), c = n3(u, v), e = n4(u, v);
+      const dry = Math.max(0, a * 1.5 - 0.6);
+      const blade = (e - 0.5) * 26;
+      let r = 41 + dry * 64 + (b - 0.5) * 24 + blade * 0.35;
+      let gg = 66 + dry * 38 + (b - 0.5) * 28 + blade;
+      let bb = 27 + dry * 24 + (c - 0.5) * 16 + blade * 0.25;
+      if (rnd() < 0.02) { r += 12; gg += 16; bb += 6; }
+      const i = (y * S + x) * 4;
+      d[i] = Math.max(0, Math.min(255, r));
+      d[i + 1] = Math.max(0, Math.min(255, gg));
+      d[i + 2] = Math.max(0, Math.min(255, bb));
+      d[i + 3] = 255;
+    }
+  }
+
+  g.putImageData(img, 0, 0);
+  const map = new THREE.CanvasTexture(cv);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 8;
+  return { map };
+}
