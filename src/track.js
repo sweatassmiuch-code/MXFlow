@@ -1,119 +1,264 @@
 import * as THREE from 'three';
 
-export const FINISH_X = 900;
-export const TRACK_HALF = 15;
+// ------------------------------------------------------------------ Grunddaten
+// Stadion-Arena mit geschlossenem Supercross-Rundkurs: lange Startgerade,
+// 180er mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
+export const TRACK_HALF = 5.0;
+export const ARENA_X = 66;
+export const ARENA_Z = 44;
+export const ARENA_WALL = 1.7;
 
-export function centerZ(x) {
-  return Math.sin(x * 0.0042) * 26 + Math.sin(x * 0.0101 + 1.7) * 10;
+// Kontrollpunkte des Rundkurses (x, z), im Uhrzeigersinn
+const CP = [
+  [-46, 30],
+  [-18, 32],
+  [10, 32],
+  [34, 31],
+  [48, 25],
+  [52, 9],
+  [50, -7],
+  [40, -19],
+  [22, -26],
+  [6, -20],
+  [-8, -10],
+  [-24, -12],
+  [-38, -20],
+  [-50, -26],
+  [-58, -12],
+  [-58, 6],
+  [-56, 20],
+];
+
+// ------------------------------------------------------------------ Kurve bauen
+const STEP = 0.5;
+const SAMP = [];
+let LOOP_LEN = 0;
+
+function catmull(p0, p1, p2, p3, t) {
+  const t2 = t * t, t3 = t2 * t;
+  return 0.5 * ((2 * p1) + (-p0 + p2) * t +
+    (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+    (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
 }
 
-function sstep(t) {
+(function buildSamples() {
+  const n = CP.length;
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = CP[(i - 1 + n) % n], p1 = CP[i], p2 = CP[(i + 1) % n], p3 = CP[(i + 2) % n];
+    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const sub = Math.max(4, Math.round(segLen / STEP));
+    for (let k = 0; k < sub; k++) {
+      const t = k / sub;
+      pts.push([
+        catmull(p0[0], p1[0], p2[0], p3[0], t),
+        catmull(p0[1], p1[1], p2[1], p3[1], t),
+      ]);
+    }
+  }
+  let s = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz) || 1e-6;
+    SAMP.push({ x: a[0], z: a[1], yaw: Math.atan2(dz, dx), s, len, curv: 0 });
+    s += len;
+  }
+  LOOP_LEN = s;
+  for (let i = 0; i < SAMP.length; i++) {
+    const a = SAMP[(i - 1 + SAMP.length) % SAMP.length];
+    const b = SAMP[(i + 1) % SAMP.length];
+    let dy = b.yaw - a.yaw;
+    while (dy > Math.PI) dy -= Math.PI * 2;
+    while (dy < -Math.PI) dy += Math.PI * 2;
+    const ds = a.len + b.len;
+    SAMP[i].curv = dy / Math.max(ds, 1e-6);
+  }
+  const smoothCurv = SAMP.map((s2, i) => {
+    let sum = 0, w = 0;
+    for (let k = -6; k <= 6; k++) {
+      const idx = (i + k + SAMP.length) % SAMP.length;
+      const ww = 1 / (1 + Math.abs(k));
+      sum += SAMP[idx].curv * ww;
+      w += ww;
+    }
+    return sum / w;
+  });
+  for (let i = 0; i < SAMP.length; i++) SAMP[i].curv = smoothCurv[i];
+})();
+
+export const LOOP_LENGTH = LOOP_LEN;
+
+// ------------------------------------------------------------------ Gitterzugriff
+const CELL = 8;
+const grid = new Map();
+const cellKey = (ix, iz) => ix + ',' + iz;
+for (let i = 0; i < SAMP.length; i++) {
+  const ix = Math.floor(SAMP[i].x / CELL);
+  const iz = Math.floor(SAMP[i].z / CELL);
+  for (let dx = -1; dx <= 1; dx++) {
+    for (let dz = -1; dz <= 1; dz++) {
+      const key = cellKey(ix + dx, iz + dz);
+      let arr = grid.get(key);
+      if (!arr) { arr = []; grid.set(key, arr); }
+      arr.push(i);
+    }
+  }
+}
+
+const info = { dist: 999, signed: 999, s: 0, yaw: 0, curv: 0, index: 0 };
+
+export function trackInfo(x, z) {
+  const ix = Math.floor(x / CELL), iz = Math.floor(z / CELL);
+  let best = -1, bestD = Infinity;
+  for (let r = 0; r <= 2 && best < 0; r++) {
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        if (r > 0 && Math.abs(dx) !== r && Math.abs(dz) !== r) continue;
+        const arr = grid.get(cellKey(ix + dx, iz + dz));
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k++) {
+          const i = arr[k];
+          const d = (SAMP[i].x - x) * (SAMP[i].x - x) + (SAMP[i].z - z) * (SAMP[i].z - z);
+          if (d < bestD) { bestD = d; best = i; }
+        }
+      }
+    }
+  }
+  if (best < 0) {
+    for (let i = 0; i < SAMP.length; i += 8) {
+      const d = (SAMP[i].x - x) * (SAMP[i].x - x) + (SAMP[i].z - z) * (SAMP[i].z - z);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+  }
+  const p = SAMP[best];
+  const nx = -Math.sin(p.yaw), nz = Math.cos(p.yaw);
+  info.index = best;
+  info.dist = Math.sqrt(bestD);
+  info.signed = (x - p.x) * nx + (z - p.z) * nz;
+  info.s = p.s / LOOP_LEN;
+  info.yaw = p.yaw;
+  info.curv = p.curv;
+  return info;
+}
+
+export function sampleAt(frac) {
+  const s = ((frac % 1) + 1) % 1 * LOOP_LEN;
+  let lo = 0, hi = SAMP.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (SAMP[mid].s < s) lo = mid + 1; else hi = mid;
+  }
+  return SAMP[lo];
+}
+
+export function spawnPoint() {
+  const p = sampleAt(0.03);
+  return { x: p.x, z: p.z, yaw: p.yaw };
+}
+
+// ------------------------------------------------------------------ Streckenprofil
+const L = LOOP_LEN;
+
+function smoothstep(t) {
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   return t * t * (3 - 2 * t);
 }
 
-function bump(x, s, up, top, down, h) {
-  const x1 = s + up, x2 = x1 + top, x3 = x2 + down;
-  if (x <= s || x >= x3) return 0;
-  if (x < x1) return h * sstep((x - s) / up);
-  if (x < x2) return h;
-  return h * (1 - sstep((x - x2) / down));
+function bumpAt(s, at, up, top, down, h) {
+  const x1 = at + up, x2 = x1 + top, x3 = x2 + down;
+  if (s <= at || s >= x3) return 0;
+  if (s < x1) return h * smoothstep((s - at) / up);
+  if (s < x2) return h;
+  return h * (1 - smoothstep((s - x2) / down));
 }
 
-// Absatz: Rampe hinauf, Plateau, dann senkrechter Absturz (Step-down)
-function stepDown(x, s, h) {
-  const up = 8, top = 7, down = 2.5;
-  if (x <= s || x >= s + up + top + down) return 0;
-  if (x < s + up) return h * sstep((x - s) / up);
-  if (x < s + up + top) return h;
-  return h * (1 - (x - s - up - top) / down);
+function whoops(s, at, len, amp, freq, fade) {
+  if (s <= at || s >= at + len) return 0;
+  const env = Math.min(1, (s - at) / (fade || 6), (at + len - s) / (fade || 6));
+  return amp * Math.sin((s - at) * freq) * Math.max(0, env);
 }
 
-function whoops(x, s, len, amp, freq) {
-  if (x <= s || x >= s + len) return 0;
-  const env = Math.max(0, Math.min(1, (x - s) / 8, (s + len - x) / 8));
-  return amp * Math.sin((x - s) * freq) * env;
+const SAND = [0.455, 0.53];
+
+export function surfaceAt(frac) {
+  const f = ((frac % 1) + 1) % 1;
+  if (f > SAND[0] && f < SAND[1]) return 'sand';
+  return 'dirt';
 }
 
-// ---------------------------------------------------------------- Streckenlayout
-function featureHeight(x) {
+function featureHeight(s) {
   let h = 0;
-  h += bump(x, 85, 9, 14, 11, 2.2);      // Tabletop 1
-  h += bump(x, 145, 7, 0, 3, 2.1);       // Kicker
-  h += bump(x, 166, 8, 10, 12, 2.4);     // Landung (Double)
-  h += whoops(x, 210, 55, 0.70, 1.5);    // Wellen
-  h += bump(x, 300, 16, 6, 9, 3.2);      // Step-up
-  h += bump(x, 352, 8, 2, 7, 1.7);       // Sprung in die Kurve
-  h += bump(x, 445, 10, 16, 12, 3.8);    // grosser Tabletop
-  h += bump(x, 520, 6, 0, 3, 1.9);       // kleiner Kicker
-  h += bump(x, 538, 7, 9, 11, 2.0);      // Landung
-  h += whoops(x, 575, 60, 0.55, 1.25);   // Rhythmus-Wellen
-  h += stepDown(x, 672, 3.2);            // Step-down
-  h += bump(x, 745, 10, 2, 5, 3.4);      // Ski-Jump
-  h += bump(x, 835, 10, 10, 12, 2.6);    // Zielsprung
+  h += bumpAt(s, 0.055 * L, 6, 0, 3, 0.9);
+  h += bumpAt(s, 0.085 * L, 9, 12, 10, 2.0);
+  h += bumpAt(s, 0.145 * L, 6, 0, 3, 1.2);
+  h += bumpAt(s, 0.165 * L, 7, 8, 9, 1.9);
+  h += whoops(s, 0.205 * L, 34, 0.34, 1.35);
+  h += bumpAt(s, 0.30 * L, 14, 5, 8, 2.9);
+  h += bumpAt(s, 0.375 * L, 10, 12, 10, 2.3);
+  h += bumpAt(s, 0.575 * L, 5, 2, 5, 1.1);
+  h += bumpAt(s, 0.60 * L, 5, 2, 5, 1.2);
+  h += bumpAt(s, 0.625 * L, 5, 2, 5, 1.3);
+  h += whoops(s, 0.675 * L, 26, 0.30, 1.5);
+  h += bumpAt(s, 0.755 * L, 8, 5, 3, 2.4);
+  h += bumpAt(s, 0.815 * L, 7, 4, 7, 1.6);
+  h += bumpAt(s, 0.845 * L, 7, 4, 7, 1.6);
+  h += bumpAt(s, 0.905 * L, 9, 10, 10, 2.1);
+  h += bumpAt(s, 0.97 * L, 5, 0, 3, 0.8);
   return h;
 }
 
-function curveEnv(x, a, b) {
-  if (x <= a || x >= b) return 0;
-  const t = (x - a) / (b - a);
-  return Math.sin(t * Math.PI);
-}
-
-// Kurven mit Steilwand (Berm)
-function bermStrength(x) {
-  return Math.max(curveEnv(x, 348, 438), curveEnv(x, 610, 668));
-}
-
+// ------------------------------------------------------------------ Hoehenfeld
 export function groundHeight(x, z) {
-  const s = z - centerZ(x);
-  let h = 1.1 * Math.sin(x * 0.016) + 0.7 * Math.sin(x * 0.041 + 2.0);
-  h += featureHeight(x);
-  // Woelbung nur innerhalb der Strecke - unbegrenzt ergab das riesige
-  // Canyon-Waende direkt neben dem Kurs.
-  h += 0.008 * Math.min(s * s, TRACK_HALF * TRACK_HALF);
+  const t = trackInfo(x, z);
+  const ad = t.dist;
+  let h = 0.22 * Math.sin(x * 0.06 + 1.1) * Math.cos(z * 0.05);
 
-  const absS = Math.abs(s);
-  const bank = bermStrength(x);
-  if (bank > 0) {
-    const edge = TRACK_HALF - 5.0;
-    if (absS > edge) {
-      const t = Math.min(1, (absS - edge) / 5.0);
-      h += t * t * 2.8 * bank;
+  if (ad < TRACK_HALF + 0.4) {
+    const t01 = Math.min(1, ad / TRACK_HALF);
+    const flat = 1 - smoothstep((t01 - 0.72) / 0.28);
+    h += featureHeight(t.s * L) * flat;
+
+    const c = t.curv;
+    const strength = Math.min(2.6, Math.abs(c) * 42);
+    if (strength > 0.15) {
+      const outward = -Math.sign(c);
+      const u = (t.signed * outward) / TRACK_HALF;
+      if (u > 0.35) {
+        const k = Math.min(1, (u - 0.35) / 0.65);
+        h += strength * k * k;
+      }
     }
+  } else {
+    const off = ad - TRACK_HALF;
+    h += Math.min(off * 0.10, 1.2);
+    h += Math.sin(x * 0.3 + z * 0.21) * 0.22 * Math.min(1, off * 0.1);
   }
 
-  const off = absS - TRACK_HALF;
-  if (off > 0) {
-    // Sanfte Haenge statt Canyon-Waende
-    h += Math.min(off * 0.16, 3.6);
-    h += Math.sin(x * 0.35 + z * 0.2) * 0.35 * Math.min(1, off * 0.08);
-    h += Math.sin(x * 0.055 + 1.3) * Math.sin(z * 0.045) * Math.min(3.2, off * 0.10);
-  }
+  const edge = Math.max(0, (Math.abs(x) - (ARENA_X - 10)) / 10, (Math.abs(z) - (ARENA_Z - 8)) / 8);
+  if (edge > 0) h += edge * edge * 1.6;
   return h;
 }
 
-function mulberry32(seed) {
-  return function () {
-    seed |= 0;
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+// ------------------------------------------------------------------ Texturen
+function canvas(w, h) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return c;
 }
 
 function dirtTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
+  const c = canvas(256, 256);
   const g = c.getContext('2d');
-  g.fillStyle = '#8a6a45';
+  g.fillStyle = '#6b5236';
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 5200; i++) {
     const x = Math.random() * 256, y = Math.random() * 256;
-    const r = 0.5 + Math.random() * 1.9;
+    const r = 0.5 + Math.random() * 2.1;
     const v = Math.random();
-    g.fillStyle = v < 0.45 ? 'rgba(58,41,26,0.35)' : v < 0.8 ? 'rgba(163,132,92,0.32)' : 'rgba(214,193,152,0.26)';
+    g.fillStyle = v < 0.4 ? 'rgba(42,30,19,0.34)'
+      : v < 0.76 ? 'rgba(140,111,76,0.30)'
+        : 'rgba(196,175,136,0.22)';
     g.beginPath();
     g.arc(x, y, r, 0, 6.2832);
     g.fill();
@@ -125,70 +270,132 @@ function dirtTexture() {
   return t;
 }
 
-function checkerTexture() {
-  const c = document.createElement('canvas');
-  c.width = 512; c.height = 64;
+function sponsorTexture(label, bg, accent) {
+  const c = canvas(512, 64);
   const g = c.getContext('2d');
-  const cols = 16, rows = 2, cw = c.width / cols, ch = c.height / rows;
-  for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) {
-      g.fillStyle = (x + y) % 2 === 0 ? '#f4f4f4' : '#15171a';
-      g.fillRect(x * cw, y * ch, cw, ch);
-    }
+  g.fillStyle = bg;
+  g.fillRect(0, 0, 512, 64);
+  g.fillStyle = accent;
+  g.fillRect(0, 0, 512, 5);
+  g.fillRect(0, 59, 512, 5);
+  for (let i = 0; i < 512; i += 32) {
+    g.fillStyle = 'rgba(255,255,255,0.06)';
+    g.beginPath();
+    g.moveTo(i, 0); g.lineTo(i + 14, 0); g.lineTo(i - 16, 64); g.lineTo(i - 30, 64);
+    g.closePath(); g.fill();
   }
+  g.fillStyle = '#ffffff';
+  g.font = 'bold 34px ui-sans-serif, system-ui, sans-serif';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText(label, 256, 34);
   const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
 function bannerTexture(text, bg) {
-  const c = document.createElement('canvas');
-  c.width = 1024; c.height = 256;
+  const c = canvas(1024, 256);
   const g = c.getContext('2d');
   g.fillStyle = bg;
   g.fillRect(0, 0, 1024, 256);
-  g.fillStyle = 'rgba(255,255,255,0.14)';
+  g.fillStyle = 'rgba(255,255,255,0.12)';
   for (let i = -256; i < 1024; i += 64) {
     g.beginPath();
-    g.moveTo(i, 0); g.lineTo(i + 32, 0); g.lineTo(i + 32 - 256, 256); g.lineTo(i - 256, 256);
+    g.moveTo(i, 0); g.lineTo(i + 30, 0); g.lineTo(i + 30 - 256, 256); g.lineTo(i - 256, 256);
     g.closePath(); g.fill();
   }
   g.fillStyle = '#ffffff';
   g.font = 'bold 132px ui-sans-serif, system-ui, sans-serif';
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText(text, 512, 138);
+  g.fillText(text, 512, 136);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
-// Die Flaeche folgt dem Gelaende in der Breite (mehrere Stuetzpunkte).
-// Mit nur zwei Randpunkten spannte sie sich als flaches Dach ueber die
-// gewoelbte Strecke - Fahrer und Bike lagen dadurch sichtbar darunter.
-function buildRibbon(offset, halfWidth, yOff, material, sub) {
-  const cols = (sub || 8) + 1;
-  const xs = [];
-  for (let x = -30; x <= FINISH_X + 60; x += 2) xs.push(x);
-  const positions = new Float32Array(xs.length * cols * 3);
-  const uvs = new Float32Array(xs.length * cols * 2);
-  let p = 0, u = 0;
-  for (let i = 0; i < xs.length; i++) {
-    const x = xs[i];
-    const cz = centerZ(x) + offset;
-    for (let j = 0; j < cols; j++) {
-      const z = cz - halfWidth + (j / (cols - 1)) * halfWidth * 2;
-      positions[p++] = x; positions[p++] = groundHeight(x, z) + yOff; positions[p++] = z;
-      uvs[u++] = x / 5; uvs[u++] = z / 5;
+// ------------------------------------------------------------------ Aufbau
+function buildDeck(scene, texture) {
+  const X0 = -ARENA_X, X1 = ARENA_X, Z0 = -ARENA_Z, Z1 = ARENA_Z;
+  const D = 1.5;
+  const nx = Math.round((X1 - X0) / D) + 1;
+  const nz = Math.round((Z1 - Z0) / D) + 1;
+  const positions = new Float32Array(nx * nz * 3);
+  const uvs = new Float32Array(nx * nz * 2);
+  const colors = new Float32Array(nx * nz * 3);
+  let p = 0, u = 0, c = 0;
+  for (let ix = 0; ix < nx; ix++) {
+    const x = X0 + ix * D;
+    for (let iz = 0; iz < nz; iz++) {
+      const z = Z0 + iz * D;
+      positions[p++] = x;
+      positions[p++] = groundHeight(x, z);
+      positions[p++] = z;
+      uvs[u++] = x / 8;
+      uvs[u++] = z / 8;
+      const t = trackInfo(x, z);
+      const sand = surfaceAt(t.s) === 'sand' && t.dist < TRACK_HALF;
+      const onTrack = t.dist < TRACK_HALF ? 1 : 0;
+      const base = onTrack ? 1.0 : 0.82;
+      colors[c++] = (sand ? 1.05 : 0.94) * base;
+      colors[c++] = (sand ? 0.98 : 0.86) * base;
+      colors[c++] = (sand ? 0.80 : 0.74) * base;
     }
   }
   const idx = [];
-  for (let i = 0; i < xs.length - 1; i++) {
+  for (let ix = 0; ix < nx - 1; ix++) {
+    for (let iz = 0; iz < nz - 1; iz++) {
+      const a = ix * nz + iz, b = a + 1, cc = a + nz, d = cc + 1;
+      idx.push(a, b, cc, b, d, cc);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mat = new THREE.MeshStandardMaterial({
+    map: texture, vertexColors: true, roughness: 0.97, metalness: 0,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
+  const cols = (sub || 4) + 1;
+  const list = [];
+  for (let i = 0; i < SAMP.length; i++) {
+    const f = SAMP[i].s / LOOP_LEN;
+    if (f < (from || 0) || f > (to || 1)) continue;
+    list.push(i);
+  }
+  if (list.length < 2) return null;
+  const positions = new Float32Array(list.length * cols * 3);
+  const uvs = new Float32Array(list.length * cols * 2);
+  let p = 0, u = 0;
+  for (let k = 0; k < list.length; k++) {
+    const s = SAMP[list[k]];
+    const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
+    for (let j = 0; j < cols; j++) {
+      const lat = offset - halfWidth + (j / (cols - 1)) * halfWidth * 2;
+      const x = s.x + nx * lat;
+      const z = s.z + nz * lat;
+      positions[p++] = x;
+      positions[p++] = groundHeight(x, z) + yOff;
+      positions[p++] = z;
+      uvs[u++] = x / 6;
+      uvs[u++] = s.s / 6;
+    }
+  }
+  const idx = [];
+  for (let k = 0; k < list.length - 1; k++) {
     for (let j = 0; j < cols - 1; j++) {
-      const a = i * cols + j;
-      const b = a + 1;
-      const c = a + cols;
-      const d = c + 1;
+      const a = k * cols + j, b = a + 1, c = a + cols, d = c + 1;
       idx.push(a, b, c, b, d, c);
     }
   }
@@ -197,283 +404,249 @@ function buildRibbon(offset, halfWidth, yOff, material, sub) {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(idx);
   geo.computeVertexNormals();
-  const m = new THREE.Mesh(geo, material);
-  m.receiveShadow = true;
-  return m;
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
-// Strohballen an den Kurvenausgaengen
-function hayBales(scene) {
-  const mat = new THREE.MeshStandardMaterial({ color: 0xd8bf7a, roughness: 0.95 });
-  const geo = new THREE.CylinderGeometry(0.62, 0.62, 1.2, 10);
-  const spots = [];
-  const push = (x, side) => {
-    const z = centerZ(x) + side * (TRACK_HALF + 2.4);
-    spots.push([x, z]);
-  };
-  for (let i = 0; i < 10; i++) {
-    push(352 + i * 8, -1);
-    push(618 + i * 6, 1);
-    push(440 + i * 7, 1);
+function buildStands(scene) {
+  const concrete = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, roughness: 0.9 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x5d646b, roughness: 0.95 });
+  const yellow = new THREE.MeshStandardMaterial({ color: 0xf2c518, roughness: 0.8 });
+  const tiers = 11;
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  const inst = [];
+  const push = (x, y, z, sx, sy, sz, mat) => inst.push({ x, y, z, sx, sy, sz, mat });
+
+  for (let side = 0; side < 4; side++) {
+    for (let i = 0; i < tiers; i++) {
+      const depth = 2.4;
+      const rise = 1.15;
+      const y = ARENA_WALL * 0.4 + i * rise * 0.5;
+      const outset = ARENA_WALL + 1.0 + i * depth;
+      const mat = i === 4 || i === 5 ? yellow : i % 3 === 0 ? concrete : dark;
+      if (side === 0 || side === 1) {
+        const z = side === 0 ? -(ARENA_Z + outset) : (ARENA_Z + outset);
+        push(0, y, z, ARENA_X * 2 + outset * 2, rise * 0.55, depth, mat);
+      } else {
+        const x = side === 2 ? -(ARENA_X + outset) : (ARENA_X + outset);
+        push(x, y, 0, depth, rise * 0.55, ARENA_Z * 2 + outset * 2, mat);
+      }
+    }
   }
-  const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+  push(0, tiers * 0.55 + 3.2, -(ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
+  push(0, tiers * 0.55 + 3.2, (ARENA_Z + ARENA_WALL + tiers * 2.4), ARENA_X * 2 + 40, 8, 1.2, dark);
+  push(-(ARENA_X + ARENA_WALL + tiers * 2.4), tiers * 0.55 + 3.2, 0, 1.2, 8, ARENA_Z * 2 + 40, dark);
+  push((ARENA_X + ARENA_WALL + tiers * 2.4), tiers * 0.55 + 3.2, 0, 1.2, 8, ARENA_Z * 2 + 40, dark);
+
+  const byMat = new Map();
+  for (const it of inst) {
+    if (!byMat.has(it.mat)) byMat.set(it.mat, []);
+    byMat.get(it.mat).push(it);
+  }
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion();
+  const v = new THREE.Vector3();
+  const sc = new THREE.Vector3();
+  for (const [mat, list] of byMat) {
+    const mesh = new THREE.InstancedMesh(box, mat, list.length);
+    list.forEach((it, i) => {
+      v.set(it.x, it.y, it.z);
+      sc.set(it.sx, it.sy, it.sz);
+      m4.compose(v, q, sc);
+      mesh.setMatrixAt(i, m4);
+    });
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+}
+
+function buildBoards(scene) {
+  const texA = sponsorTexture('MXFLOW \u2022 REDLINE RACER \u2022 MXC', '#2b2f7a', '#f2c518');
+  const texB = sponsorTexture('STARK \u2022 MOTO EXTREME \u2022 FLOW', '#3f2a7a', '#e0311f');
+  const geo = new THREE.PlaneGeometry(ARENA_X * 2, 2.2);
+  const geoZ = new THREE.PlaneGeometry(ARENA_Z * 2, 2.2);
+  const matA = new THREE.MeshStandardMaterial({ map: texA, roughness: 0.85, side: THREE.DoubleSide });
+  const matB = new THREE.MeshStandardMaterial({ map: texB, roughness: 0.85, side: THREE.DoubleSide });
+  matA.map.repeat.set(8, 1);
+  matB.map.repeat.set(8, 1);
+
+  const walls = [
+    [0, -(ARENA_Z + ARENA_WALL + 0.1), geo],
+    [0, (ARENA_Z + ARENA_WALL + 0.1), geo],
+  ];
+  walls.forEach(([x, z, g], i) => {
+    const mesh = new THREE.Mesh(g, i % 2 ? matB : matA);
+    mesh.position.set(x, 2.2, z);
+    mesh.rotation.y = z > 0 ? Math.PI : 0;
+    scene.add(mesh);
+  });
+  for (const sx of [-1, 1]) {
+    const mesh = new THREE.Mesh(geoZ, sx < 0 ? matA : matB);
+    mesh.position.set(sx * (ARENA_X + ARENA_WALL + 0.1), 2.2, 0);
+    mesh.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
+    scene.add(mesh);
+  }
+
+  const trackMat = new THREE.MeshStandardMaterial({ map: texB, roughness: 0.9, side: THREE.DoubleSide });
+  const count = 34;
+  const boardGeo = new THREE.PlaneGeometry(6.5, 1.15);
+  const inst = new THREE.InstancedMesh(boardGeo, trackMat, count);
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const v = new THREE.Vector3();
   const sc = new THREE.Vector3(1, 1, 1);
-  for (let i = 0; i < spots.length; i++) {
-    const [x, z] = spots[i];
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (i % 4) * 0.2);
-    v.set(x, groundHeight(x, z) + 0.6, z);
-    m4.compose(v, q, sc);
-    mesh.setMatrixAt(i, m4);
-  }
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  scene.add(mesh);
-}
-
-// Werbebanden seitlich der Strecke
-function sponsorBoards(scene, texA, texB) {
-  const mats = [
-    new THREE.MeshStandardMaterial({ map: texA, side: THREE.DoubleSide, roughness: 0.85 }),
-    new THREE.MeshStandardMaterial({ map: texB, side: THREE.DoubleSide, roughness: 0.85 }),
-  ];
-  const geo = new THREE.PlaneGeometry(5.2, 1.1);
-  const xs = [60, 120, 190, 260, 330, 420, 500, 590, 680, 760, 850];
-  for (let i = 0; i < xs.length; i++) {
-    const x = xs[i];
-    const dzdx = (centerZ(x + 1) - centerZ(x - 1)) / 2;
-    const yaw = Math.atan2(1, dzdx);
+  for (let i = 0; i < count; i++) {
+    const s = sampleAt(i / count);
+    const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
     const side = i % 2 === 0 ? 1 : -1;
-    const z = centerZ(x) + side * (TRACK_HALF + 3.4);
-    const board = new THREE.Mesh(geo, mats[i % 2]);
-    board.position.set(x, groundHeight(x, z) + 1.0, z);
-    board.rotation.y = yaw + Math.PI;
-    board.castShadow = true;
-    scene.add(board);
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.8 });
-    for (const s2 of [-1, 1]) {
-      const pz = z + s2 * 0.9 * Math.sin(yaw);
-      const px = x + s2 * 0.9 * Math.cos(yaw);
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1.0, 6), postMat);
-      post.position.set(px, groundHeight(px, pz) + 0.5, pz);
-      scene.add(post);
-    }
+    const lat = side * (TRACK_HALF + 2.6);
+    const x = s.x + nx * lat, z = s.z + nz * lat;
+    v.set(x, groundHeight(x, z) + 0.62, z);
+    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -s.yaw + (side > 0 ? -Math.PI / 2 : Math.PI / 2));
+    m4.compose(v, q, sc);
+    inst.setMatrixAt(i, m4);
   }
+  inst.castShadow = false;
+  scene.add(inst);
 }
 
-function edgeMarkers(scene) {
-  const red = new THREE.MeshStandardMaterial({ color: 0xe0311f, roughness: 0.7 });
-  const white = new THREE.MeshStandardMaterial({ color: 0xf2f3f5, roughness: 0.7 });
-  const geo = new THREE.CylinderGeometry(0.09, 0.09, 1.15, 6);
-  const count = 72;
-  const a = new THREE.InstancedMesh(geo, red, count);
-  const b = new THREE.InstancedMesh(geo, white, count);
-  const m4 = new THREE.Matrix4();
-  let ia = 0, ib = 0;
-  for (let i = 0; i < 36; i++) {
-    const x = 8 + i * 25;
-    for (const side of [-1, 1]) {
-      const z = centerZ(x) + side * (TRACK_HALF + 1.1);
-      const y = groundHeight(x, z);
-      m4.makeTranslation(x, y + 0.55, z);
-      if ((i + (side > 0 ? 1 : 0)) % 2 === 0) { a.setMatrixAt(ia++, m4); }
-      else { b.setMatrixAt(ib++, m4); }
-    }
-  }
-  a.count = ia;
-  b.count = ib;
-  a.castShadow = false;
-  b.castShadow = false;
-  scene.add(a);
-  scene.add(b);
-}
-
-function gate(scene, x, texture, width, height) {
-  const cz = centerZ(x);
-  const dzdx = (centerZ(x + 1) - centerZ(x - 1)) / 2;
-  const yaw = Math.atan2(1, dzdx);
-  const ground = groundHeight(x, cz);
-  const bannerMat = new THREE.MeshStandardMaterial({ map: texture, side: THREE.DoubleSide, roughness: 0.9 });
-  const banner = new THREE.Mesh(new THREE.PlaneGeometry(width, height), bannerMat);
-  banner.position.set(x, ground + 4.6, cz);
-  // Die Plane schaut sonst vom Fahrer weg - dadurch war das Logo gespiegelt.
-  banner.rotation.y = yaw + Math.PI;
+function buildGate(scene) {
+  const tex = bannerTexture('MXFLOW', '#e0311f');
+  const s = sampleAt(0.0);
+  const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
+  const banner = new THREE.Mesh(
+    new THREE.PlaneGeometry(TRACK_HALF * 2 + 3, 1.5),
+    new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })
+  );
+  const bx = s.x, bz = s.z;
+  banner.position.set(bx, groundHeight(bx, bz) + 4.0, bz);
+  banner.rotation.y = -s.yaw + Math.PI / 2;
   banner.castShadow = true;
   scene.add(banner);
 
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.7, metalness: 0.3 });
-  const postGeo = new THREE.CylinderGeometry(0.28, 0.28, 8.2, 10);
-  const nx = dzdx, nz = -1;
-  const nl = Math.hypot(nx, nz);
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.7, metalness: 0.3 });
+  const postGeo = new THREE.CylinderGeometry(0.22, 0.22, 6.4, 10);
   for (const sgn of [-1, 1]) {
-    const px = x + (nx / nl) * (width / 2 + 0.5) * sgn;
-    const pz = cz + (nz / nl) * (width / 2 + 0.5) * sgn;
+    const lat = sgn * (TRACK_HALF + 1.6);
+    const px = s.x + nx * lat, pz = s.z + nz * lat;
     const post = new THREE.Mesh(postGeo, postMat);
-    post.position.set(px, groundHeight(px, pz) + 4.0, pz);
+    post.position.set(px, groundHeight(px, pz) + 3.1, pz);
     post.castShadow = true;
     scene.add(post);
+  }
+  const line = new THREE.Mesh(
+    new THREE.PlaneGeometry(TRACK_HALF * 2, 1.2),
+    new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.8 })
+  );
+  line.rotation.x = -Math.PI / 2;
+  line.rotation.z = -s.yaw + Math.PI / 2;
+  line.position.set(bx, groundHeight(bx, bz) + 0.04, bz);
+  scene.add(line);
+}
+
+function buildFloodlights(scene) {
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.6, metalness: 0.4 });
+  const headMat = new THREE.MeshStandardMaterial({
+    color: 0xfff6e2, emissive: 0xfff2d8, emissiveIntensity: 2.4, roughness: 0.4,
+  });
+  const poleGeo = new THREE.CylinderGeometry(0.5, 0.7, 30, 8);
+  const headGeo = new THREE.BoxGeometry(9, 1.2, 2.2);
+  const spots = [
+    [-ARENA_X - 8, -ARENA_Z - 8],
+    [ARENA_X + 8, -ARENA_Z - 8],
+    [-ARENA_X - 8, ARENA_Z + 8],
+    [ARENA_X + 8, ARENA_Z + 8],
+  ];
+  for (const [x, z] of spots) {
+    const pole = new THREE.Mesh(poleGeo, poleMat);
+    pole.position.set(x, 15, z);
+    scene.add(pole);
+    for (let i = 0; i < 2; i++) {
+      const head = new THREE.Mesh(headGeo, headMat);
+      head.position.set(x, 29 + i * 2.4, z);
+      head.rotation.x = 0.35;
+      scene.add(head);
+    }
+  }
+}
+
+function buildTunnel(scene) {
+  const mat = new THREE.MeshStandardMaterial({ color: 0x8d939a, roughness: 0.95 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x181b1f, roughness: 1 });
+  const box = new THREE.BoxGeometry(10, 3.4, 6);
+  const tunnel = new THREE.Mesh(box, mat);
+  tunnel.position.set(12, 1.7, 12);
+  tunnel.castShadow = true;
+  tunnel.receiveShadow = true;
+  scene.add(tunnel);
+  for (const sz of [-1, 1]) {
+    const hole = new THREE.Mesh(new THREE.PlaneGeometry(7.4, 2.4), dark);
+    hole.position.set(12, 1.3, 12 + sz * 3.02);
+    hole.rotation.y = sz > 0 ? 0 : Math.PI;
+    scene.add(hole);
   }
 }
 
 export function buildTrack(scene) {
   const dirt = dirtTexture();
+  buildDeck(scene, dirt);
 
-  const X0 = -80, X1 = FINISH_X + 180, DX = 5;
-  const Z0 = -230, Z1 = 230, DZ = 6;
-  const nx = Math.round((X1 - X0) / DX) + 1;
-  const nz = Math.round((Z1 - Z0) / DZ) + 1;
-
-  const positions = new Float32Array(nx * nz * 3);
-  const uvs = new Float32Array(nx * nz * 2);
-  let p = 0, u = 0;
-  for (let ix = 0; ix < nx; ix++) {
-    const x = X0 + ix * DX;
-    for (let iz = 0; iz < nz; iz++) {
-      const z = Z0 + iz * DZ;
-      positions[p++] = x;
-      positions[p++] = groundHeight(x, z);
-      positions[p++] = z;
-      uvs[u++] = x / 9;
-      uvs[u++] = z / 9;
-    }
-  }
-
-  const idx = [];
-  for (let ix = 0; ix < nx - 1; ix++) {
-    for (let iz = 0; iz < nz - 1; iz++) {
-      const a = ix * nz + iz;
-      const b = a + 1;
-      const c = a + nz;
-      const d = c + 1;
-      idx.push(a, b, c, b, d, c);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setIndex(idx);
-  geo.computeVertexNormals();
-
-  const groundMat = new THREE.MeshStandardMaterial({ map: dirt, roughness: 1, metalness: 0 });
-  const ground = new THREE.Mesh(geo, groundMat);
-  ground.receiveShadow = true;
-  scene.add(ground);
-
-  const trackMat = new THREE.MeshStandardMaterial({
-    map: dirt.clone(), color: 0xdcc09a, roughness: 0.95, metalness: 0,
+  const laneMat = new THREE.MeshStandardMaterial({
+    map: dirt.clone(), color: 0xc8a071, roughness: 0.96, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
-  trackMat.map.repeat.set(1, 1);
-  scene.add(buildRibbon(0, TRACK_HALF - 0.4, 0.06, trackMat, 10));
+  laneMat.map.repeat.set(1, 1);
+  const lane = buildStripe(0, TRACK_HALF - 0.35, 0.035, laneMat, 6);
+  if (lane) scene.add(lane);
 
   const rutMat = new THREE.MeshStandardMaterial({
-    color: 0x5c452c, roughness: 1, metalness: 0,
+    color: 0x4a3620, roughness: 1, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
   });
-  scene.add(buildRibbon(-3.6, 0.45, 0.09, rutMat, 2));
-  scene.add(buildRibbon(3.4, 0.45, 0.09, rutMat, 2));
-
-  gate(scene, 0, bannerTexture('MXFLOW', '#e0311f'), 17, 2.6);
-  gate(scene, FINISH_X, checkerTexture(), 19, 2.2);
-
-  // Streckenbegrenzung links/rechts
-  edgeMarkers(scene);
-  hayBales(scene);
-  sponsorBoards(scene, bannerTexture('REDLINE RACER', '#15171b'), bannerTexture('MOTOCROSS', '#e0311f'));
-
-  const rand = mulberry32(0x4d58466c);
-  const m4 = new THREE.Matrix4();
-
-  // ---------------------------------------------------------------- Reifenstapel
-  const tyreGeo = new THREE.CylinderGeometry(0.62, 0.62, 0.34, 12);
-  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.95 });
-  const tyreCount = 80;
-  const tyres = new THREE.InstancedMesh(tyreGeo, tyreMat, tyreCount);
-  for (let i = 0; i < tyreCount; i++) {
-    const x = 20 + (i / tyreCount) * (FINISH_X + 40);
-    const side = i % 2 === 0 ? 1 : -1;
-    const z = centerZ(x) + side * (TRACK_HALF + 1.6 + rand() * 1.2);
-    const y = groundHeight(x, z) + 0.18 + (i % 5 === 0 ? 0.34 : 0);
-    m4.makeTranslation(x, y, z);
-    tyres.setMatrixAt(i, m4);
+  for (const off of [-1.6, 1.6]) {
+    const rut = buildStripe(off, 0.28, 0.05, rutMat, 2);
+    if (rut) scene.add(rut);
   }
+
+  const yellowMat = new THREE.MeshStandardMaterial({
+    color: 0xf2c518, roughness: 0.75,
+    polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+  });
+  for (const off of [-(TRACK_HALF - 0.55), TRACK_HALF - 0.55]) {
+    const line = buildStripe(off, 0.16, 0.06, yellowMat, 1);
+    if (line) scene.add(line);
+  }
+
+  buildStands(scene);
+  buildBoards(scene);
+  buildGate(scene);
+  buildFloodlights(scene);
+  buildTunnel(scene);
+
+  const tyreGeo = new THREE.CylinderGeometry(0.6, 0.6, 0.32, 12);
+  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x1b1d21, roughness: 0.95 });
+  const tyres = new THREE.InstancedMesh(tyreGeo, tyreMat, 120);
+  const m4 = new THREE.Matrix4();
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.3);
+  const v = new THREE.Vector3();
+  const sc = new THREE.Vector3(1, 1, 1);
+  let n = 0;
+  for (let i = 0; i < 120; i++) {
+    const s = sampleAt((i * 0.037) % 1);
+    const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
+    const side = i % 2 === 0 ? 1 : -1;
+    const lat = side * (TRACK_HALF + 1.4 + Math.random() * 0.8);
+    const x = s.x + nx * lat, z = s.z + nz * lat;
+    v.set(x, groundHeight(x, z) + 0.16, z);
+    m4.compose(v, q, sc);
+    tyres.setMatrixAt(n++, m4);
+  }
+  tyres.count = n;
   tyres.castShadow = true;
   tyres.receiveShadow = true;
   scene.add(tyres);
 
-  // ---------------------------------------------------------------- Baeume
-  const treeGeo = new THREE.ConeGeometry(2.1, 6.2, 6);
-  const treeMat = new THREE.MeshStandardMaterial({ color: 0x2c5734, roughness: 0.95, flatShading: true });
-  const trunkGeo = new THREE.CylinderGeometry(0.26, 0.34, 1.8, 6);
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3726, roughness: 1 });
-  const treeCount = 150;
-  const trees = new THREE.InstancedMesh(treeGeo, treeMat, treeCount);
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
-  for (let i = 0; i < treeCount; i++) {
-    const x = -40 + rand() * (FINISH_X + 120);
-    const side = rand() < 0.5 ? 1 : -1;
-    const z = centerZ(x) + side * (TRACK_HALF + 10 + rand() * 30);
-    const y = groundHeight(x, z);
-    const s = 0.7 + rand() * 0.8;
-    m4.makeScale(s, s, s);
-    m4.setPosition(x, y + 1.5 * s + 5.6 * s * 0.5, z);
-    trees.setMatrixAt(i, m4);
-    m4.makeScale(s, s, s);
-    m4.setPosition(x, y + 0.9 * s, z);
-    trunks.setMatrixAt(i, m4);
-  }
-  trees.castShadow = true;
-  trunks.castShadow = true;
-  scene.add(trees);
-  scene.add(trunks);
-
-  // ---------------------------------------------------------------- Fahnen (instanced)
-  const flagMat = new THREE.MeshStandardMaterial({ color: 0xe0311f, roughness: 0.8, side: THREE.DoubleSide });
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0xd8dde4, roughness: 0.6 });
-  const flagCount = 12;
-  const poles = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.07, 0.07, 3.4, 6), poleMat, flagCount);
-  const flags = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.1, 0.7), flagMat, flagCount);
-  const q = new THREE.Quaternion();
-  const v = new THREE.Vector3();
-  const sc = new THREE.Vector3(1, 1, 1);
-  for (let i = 0; i < flagCount; i++) {
-    const x = 40 + i * 72;
-    const side = i % 2 === 0 ? 1 : -1;
-    const z = centerZ(x) + side * (TRACK_HALF + 2.6);
-    const y = groundHeight(x, z);
-    m4.makeTranslation(x, y + 1.7, z);
-    poles.setMatrixAt(i, m4);
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.5 * side);
-    v.set(x + 0.55, y + 3.0, z);
-    m4.compose(v, q, sc);
-    flags.setMatrixAt(i, m4);
-  }
-  scene.add(poles);
-  scene.add(flags);
-
-  // ---------------------------------------------------------------- Ferne Berge
-  const mountainMat = new THREE.MeshStandardMaterial({ color: 0x93a9c0, roughness: 1, flatShading: true, fog: false });
-  const mountainCount = 26;
-  const mountains = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 5), mountainMat, mountainCount);
-  for (let i = 0; i < mountainCount; i++) {
-    const a = (i / mountainCount) * Math.PI * 2 + rand() * 0.12;
-    const rad = 470 + rand() * 220;
-    const mx = 430 + Math.cos(a) * rad;
-    const mz = Math.sin(a) * rad;
-    const h = 90 + rand() * 130;
-    const w = 110 + rand() * 120;
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), rand() * Math.PI);
-    v.set(mx, h * 0.5 - 18, mz);
-    sc.set(w, h, w);
-    m4.compose(v, q, sc);
-    mountains.setMatrixAt(i, m4);
-  }
-  mountains.castShadow = false;
-  mountains.receiveShadow = false;
-  scene.add(mountains);
-
-  return { ground, dirt };
+  return { dirt };
 }
