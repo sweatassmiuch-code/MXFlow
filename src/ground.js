@@ -3,7 +3,7 @@ import * as THREE from 'three';
 // Kachelbare Bodenstruktur fuer die Strecke: ein Hoehenfeld aus mehreren
 // Rauschoktaven liefert Farbe, Koernung und ein Normalenbild. Ohne das
 // Normalenbild wirkt der Boden unter der tiefen Sonne wie eine braune Flaeche.
-const S = 512;
+const S = 1024;
 
 function tileNoise(seed, period) {
   const g = new Float32Array(period * period);
