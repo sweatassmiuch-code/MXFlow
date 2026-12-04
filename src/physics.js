@@ -351,7 +351,15 @@ export function createSim(hooks) {
       // Auf einer Kuppe liegt der Mittelwert beider Raeder unter der Fahrbahn -
       // ohne den Vergleich mit der Mitte versinkt das Bike im Sprungkopf.
       const groundNow = Math.max(groundHeight(state.pos.x, state.pos.z), (contact.hr + contact.hf) * 0.5);
-      const vyGround = state.speed * Math.tan(clamp(contact.slope, -1.1, 1.1));
+      // Absprungneigung vom Hinterrad zur Mitte. Der Kontaktwinkel haengt an
+      // einer Kante schon mit dem Vorderrad ueber dem Abhang und ist dort
+      // negativ - damit hob das Bike ohne Space kaum ab und fiel auf die
+      // Kante des naechsten Huegels. Der Rueckblick auf die Rampe ist an der
+      // Kante positiv und liefert die Hoehe, die der Absprung wirklich hat.
+      const bx = state.pos.x - Math.cos(state.yaw) * 1.6;
+      const bz = state.pos.z - Math.sin(state.yaw) * 1.6;
+      const rampSlope = Math.atan2(groundNow - groundHeight(bx, bz), 1.6);
+      const vyGround = state.speed * Math.tan(clamp(rampSlope, -1.1, 1.1));
       state.surfVy += (vyGround - state.surfVy) * (1 - Math.exp(-30 * dt));
       prevH = groundNow;
 
@@ -421,8 +429,14 @@ export function createSim(hooks) {
       // Nur echte Kanten heben ab: die Kuppe muss deutlich tiefer liegen als die
       // verlaengerte Linie. Ueber Wellen rollt das Bike, statt dauernd zu huepfen.
       const drop = (groundH + Math.tan(state.slope) * look) - hAhead;
-      if (state.groundCool <= 0 && Math.abs(state.speed) > 5
-        && v2 * crest > G * 0.85 && drop > 0.38) {
+      // Zusatzprobe ueber 5 m: eine Welle liegt dahinter schon wieder auf
+      // gleicher Hoehe, eine echte Kante faellt weiter ab. Ohne das huepfte das
+      // Bike auf jeder Welle.
+      const far = 5.0;
+      const bigDrop = (groundH + Math.tan(state.slope) * far)
+        - groundHeight(state.pos.x + fx * far, state.pos.z + fz * far);
+      if (state.groundCool <= 0 && Math.abs(state.speed) > 5 && state.surfVy > 0.7
+        && v2 * crest > G * 0.85 && drop > 0.38 && bigDrop > 0.65) {
         state.grounded = false;
         state.vy = clamp(state.surfVy, 0.4, 4.2);
         state.airT = 0;
