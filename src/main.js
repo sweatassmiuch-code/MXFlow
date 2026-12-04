@@ -237,9 +237,9 @@ function finishRun() {
   if (finished) return;
   finished = true;
   if (ui.finishTime) ui.finishTime.textContent = fmt(runTime);
-  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? 0x2014 : fmt(bestCache);
+  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? '\u2014' : fmt(bestCache);
   if (ui.finishPoints) ui.finishPoints.textContent = String(points);
-  if (ui.finishNote) ui.finishNote.textContent = LAPS + ' Runden gefahren — Punkte: ' + points;
+  if (ui.finishNote) ui.finishNote.textContent = LAPS + ' Runden gefahren \u2014 Punkte: ' + points;
   if (ui.finish) ui.finish.classList.add('show');
 }
 
@@ -453,7 +453,7 @@ function updateHud(dt) {
   ui.points.textContent = String(points);
   ui.crashes.textContent = String(crashes);
   const b = bestTime();
-  ui.best.textContent = b === null ? 0x2014 : fmt(b);
+  ui.best.textContent = b === null ? '\u2014' : fmt(b);
   if (ui.lap) ui.lap.textContent = 'Runde ' + Math.min(lap, LAPS) + ' / ' + LAPS;
 
   if (!state.grounded && state.airT > 0.12) {
