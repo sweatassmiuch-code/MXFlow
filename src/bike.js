@@ -161,6 +161,29 @@ export function splitWheelStatic(node) {
   return { mesh: rest, radius: R, rigidTris: rigid.length / 3, spinTris: spin.length / 3 };
 }
 
+// Die Reifenflanken des Meshy-Modells sind lueckenhaft: zwischen den Stollen
+// scheint der Hintergrund durch, im Fahrbild sieht das Rad aus wie ein Sieb.
+// Ein schmaler Guertel aus Gummi knapp unter den Stollen schliesst die Luecken,
+// ohne die Stollen oder die Speichen zu verdecken. Er haengt am Radknoten und
+// dreht sich mit.
+function fillTread(node) {
+  const pos = node.geometry && node.geometry.attributes.position;
+  if (!pos) return null;
+  let R = 0;
+  for (let i = 0; i < pos.count; i++) {
+    const r = Math.hypot(pos.getX(i), pos.getY(i));
+    if (r > R) R = r;
+  }
+  if (!(R > 0.05)) return null;
+  const geo = new THREE.TorusGeometry(R * 0.86, R * 0.09, 8, 26);
+  const mat = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.94, metalness: 0.02 });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = node.name + '-carcass';
+  mesh.castShadow = true;
+  node.add(mesh);
+  return mesh;
+}
+
 // Das Meshy-Modell bringt nur eine Albedo mit (Rauheit 0.62 / Metall 0.25 fuer
 // alles). Aus der Albedo wird eine Karte fuer Rauheit (G), Metall (B) und
 // Klarlack (R) abgeleitet: Chrom glaenzt, Lack bekommt Klarlack, Gummi bleibt
@@ -279,11 +302,12 @@ export function loadBikeModel(bike, parent, url, options) {
     });
 
     const points = defaultPoints();
-    // starre Teile aus den Rad-Knoten loesen
+    // starre Teile aus den Rad-Knoten loesen, Reifenguertel einsetzen
     const splitInfo = [];
     for (const node of wheelNodes) {
       node.updateMatrix();
       const split = splitWheelStatic(node);
+      fillTread(node);
       if (split) {
         if (node.parent) node.parent.add(split.mesh);
         if (split.radius > points.wheelRadius * 0.9) points.wheelRadius = split.radius;
