@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo, sampleAt } from './track.js';
+import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo, sampleAt, insideLoop, surfaceAt, LOOP_LENGTH } from './track.js';
+import { buildProps } from './props.js';
 import { buildBike, loadBikeModel, spinWheels, defaultPoints } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
 import { createSim, SIM_STEP, SPEC } from './physics.js';
@@ -45,6 +46,12 @@ scene.environment = buildEnvironment(renderer);
 const { sun } = setupLighting(scene);
 
 const track = buildTrack(scene);
+// Strecken-Deko (Startanlage, Zielbogen, Werbeboegen, Chevrons, Fahnen,
+// Zuschauer, Pfuetzen) - eigene Datei, damit track.js ueberschaubar bleibt.
+buildProps(scene, {
+  groundHeight, sampleAt, trackInfo, insideLoop, TRACK_HALF,
+  LOOP_LENGTH, ARENA_X, ARENA_Z, surfaceAt,
+});
 // Notstufe der Bildraten-Regel: Farn und Grasbueschel aus, wenn es sonst ruckelt.
 window.__fx = (on) => {
   if (!track.plants) return;
@@ -70,6 +77,7 @@ spinGroup.add(fallbackRider.root);
 
 let bikeLoaded = false;
 let riderLoaded = false;
+let riderHolder = null;
 let wheelRadius = 0.36;
 function modelReady() {
   if (ui.load && bikeLoaded && riderLoaded) ui.load.classList.remove('show');
@@ -82,9 +90,9 @@ loadBikeModel(bike, bikeModel, BIKE_URL, {
     modelReady();
     if (points) wheelRadius = points.wheelRadius || wheelRadius;
     loadRiderModel(fallbackRider, RIDER_URL, {
-      height: 1.78,
+      height: 1.80,
       points,
-      onLoad: () => { riderLoaded = true; modelReady(); },
+      onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
       onFail: () => { riderLoaded = true; modelReady(); },
     });
   },
@@ -93,9 +101,9 @@ loadBikeModel(bike, bikeModel, BIKE_URL, {
     modelReady();
     const pts = points || defaultPoints();
     loadRiderModel(fallbackRider, RIDER_URL, {
-      height: 1.78,
+      height: 1.80,
       points: pts,
-      onLoad: () => { riderLoaded = true; modelReady(); },
+      onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
       onFail: () => { riderLoaded = true; modelReady(); },
     });
   },
@@ -265,6 +273,17 @@ function crash(reason) {
   shake = 0.5;
 }
 
+// Punkte mit Combo: jeder frische Trick erhoeht den Multiplikator, ein Sturz
+// setzt ihn zurueck.
+function award(gained, names) {
+  if (!(gained > 0)) return;
+  const total = Math.round(gained * combo);
+  points += total;
+  combo = Math.min(5, combo + 0.5);
+  comboT = 3.5;
+  flash(names.join(' + ') + '  +' + total + (combo > 1.001 ? '  x' + combo.toFixed(1) : ''));
+}
+
 // ---------------------------------------------------------------- Simulation
 const sim = createSim({
   onCrash: (reason) => crash(reason),
@@ -276,21 +295,19 @@ const sim = createSim({
     const names = [];
     if (ev.airT > 0.45) gained += 80 + Math.round(ev.airT * 200);
     if (ev.flips > 0) { gained += 600 * ev.flips; names.push((ev.flips > 1 ? ev.flips + 'x ' : '') + 'FLIP'); }
+    if (ev.rolls > 0) { gained += 700 * ev.rolls; names.push((ev.rolls > 1 ? ev.rolls + 'x ' : '') + 'BARREL ROLL'); }
+    else if (ev.tabletop) { gained += 260; names.push('TABLETOP'); }
     if (ev.spins > 0) { gained += 450 * ev.spins; names.push((ev.spins > 1 ? ev.spins + 'x ' : '') + '360'); }
     if (ev.whip > 0.18) { gained += 220; names.push('WHIP'); }
     if (gained > 0 && ev.clean) { gained = Math.round(gained * 1.35); names.push('CLEAN'); }
-    if (gained > 0) {
-      const total = Math.round(gained * combo);
-      points += total;
-      combo = Math.min(5, combo + 0.5);
-      comboT = 3.5;
-      flash(names.join(' + ') + '  +' + total + (combo > 1.001 ? '  x' + combo.toFixed(1) : ''));
-    }
+    award(gained, names);
     // Die Optik rechnet am Boden mit der Bodenneigung: hier den Restwinkel
     // abziehen, sonst springt die Nase beim Aufsetzen.
     pitchVis = ev.residual - ev.slope;
     shake = Math.max(shake, Math.min(0.45, ev.impact * 0.018));
   },
+  onWheelie: (t) => award(Math.round(90 + t * 150), [(t > 2.5 ? 'LONG ' : '') + 'WHEELIE']),
+  onStoppie: (t) => award(Math.round(120 + t * 170), ['STOPPIE']),
 });
 const state = sim.state;
 let lastPitch = 0;
@@ -316,11 +333,12 @@ function readInput() {
   const jump = !!(keys['Space'] || touch.jump);
   const back = !!(keys['ControlLeft'] || keys['ControlRight'] || keys['KeyC'] || touch.lean);
   const fwd = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+  const roll = (keys['KeyE'] ? 1 : 0) - (keys['KeyQ'] ? 1 : 0);
   return {
     gas: gas ? 1 : 0, brake: brake ? 1 : 0, jump,
-    back: back ? 1 : 0, fwd: fwd ? 1 : 0,
+    back: back ? 1 : 0, fwd: fwd ? 1 : 0, roll,
     steer: (right ? 1 : 0) - (left ? 1 : 0),
-    any: gas || brake || right || left || jump || back || fwd,
+    any: gas || brake || right || left || jump || back || fwd || roll !== 0,
   };
 }
 
@@ -348,7 +366,7 @@ function updateBikeVisual(dt) {
   _m.makeBasis(_fwd, _up, _right);
   bikeRoot.quaternion.setFromRotationMatrix(_m);
 
-  let roll = state.lean + state.whip;
+  let roll = state.lean + state.whip + state.roll;
   if (state.crashT > 0) roll += Math.min(1, (1.15 - state.crashT) / 0.3) * 1.1;
   bikeTilt.rotation.x = roll;
 
@@ -367,6 +385,15 @@ function updateBikeVisual(dt) {
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
   if (bike.steer) bike.steer.rotation.y = -state.steer * 0.16;
+
+  // Der Fahrer lebt mit: Gewichtsverlagerung schiebt ihn nach vorn/hinten, die
+  // Federung nimmt ihn beim Einfedern mit. Ohne das klebte er wie eine Figur
+  // am Bike.
+  if (riderHolder) {
+    riderHolder.position.x = state.weight * 0.075;
+    riderHolder.position.y = -Math.min(0.07, (state.suspF + state.suspR) * 0.14);
+    riderHolder.rotation.z = -state.weight * 0.05;
+  }
 
   if (state.grounded && Math.abs(state.speed) > 2.5) {
     dustSpawn += dt * (1 + state.slip * 2);
@@ -572,7 +599,7 @@ window.__info = {
       x: state.pos.x, y: state.pos.y, z: state.pos.z,
       speed: state.speed, kmh: Math.round(Math.abs(state.speed) * 3.6),
       grounded: state.grounded, gear: state.gear, rpm: Math.round(state.rpm),
-      lean: +state.lean.toFixed(2), pitch: +state.pitch.toFixed(2),
+      lean: +state.lean.toFixed(2), pitch: +state.pitch.toFixed(2), roll: +state.roll.toFixed(2),
       suspF: +state.suspF.toFixed(3), suspR: +state.suspR.toFixed(3),
     };
   },
