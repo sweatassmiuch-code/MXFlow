@@ -1,21 +1,10 @@
 import * as THREE from 'three';
-import {
-  TRACK_HALF, ARENA_X, ARENA_Z,
-  groundHeight, buildTrack, trackInfo, spawnPoint, surfaceAt,
-} from './track.js';
+import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo } from './track.js';
 import { buildBike, loadBikeModel, spinWheels, defaultPoints } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
+import { createSim, SIM_STEP, SPEC } from './physics.js';
 
 // ---------------------------------------------------------------- Tuning
-const G = 26;
-const MAX_SPEED = 40;
-const STEP = 1 / 120;
-const WHEELBASE = 1.7;
-const SUSP_TRAVEL = 0.30;
-const CHARGE_TIME = 0.5;
-const JUMP_MIN = 6.2;
-const JUMP_MAX = 16.4;
-const CRASH_ANGLE = 1.15;
 const LAPS = 3;
 const TAU = Math.PI * 2;
 
@@ -42,31 +31,47 @@ let renderScale = 1;
 renderer.setPixelRatio(baseRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.28;
+
+// Abendhimmel als Verlauf, damit ueber der Bande kein schwarzes Loch bleibt
+function skyTexture() {
+  const c = document.createElement('canvas');
+  c.width = 8; c.height = 256;
+  const g = c.getContext('2d');
+  const grd = g.createLinearGradient(0, 0, 0, 256);
+  grd.addColorStop(0, '#1b2942');
+  grd.addColorStop(0.55, '#33465f');
+  grd.addColorStop(1, '#5a6b80');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 8, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x080b12);
-scene.fog = new THREE.Fog(0x0a0f18, 150, 620);
+scene.background = skyTexture();
+scene.fog = new THREE.Fog(0x3a4a60, 120, 520);
 const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.15, 1800);
 
-scene.add(new THREE.HemisphereLight(0x8fa8c8, 0x2a2118, 0.85));
+scene.add(new THREE.HemisphereLight(0xa8c2e4, 0x5a4630, 1.3));
 const SUN_DIR = new THREE.Vector3(0.32, 0.94, 0.42).normalize();
-const sun = new THREE.DirectionalLight(0xfff2da, 2.4);
+const sun = new THREE.DirectionalLight(0xfff0d2, 2.8);
 sun.castShadow = true;
-sun.shadow.mapSize.set(1536, 1536);
+sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.left = -34;
 sun.shadow.camera.right = 34;
 sun.shadow.camera.top = 34;
 sun.shadow.camera.bottom = -34;
 sun.shadow.camera.near = 0.5;
 sun.shadow.camera.far = 140;
-sun.shadow.bias = -0.0006;
-sun.shadow.normalBias = 0.024;
+sun.shadow.bias = -0.0002;
+sun.shadow.normalBias = 0.065;
 scene.add(sun);
 scene.add(sun.target);
-const fill = new THREE.DirectionalLight(0xbcd4ff, 0.45);
+const fill = new THREE.DirectionalLight(0xc6dcff, 0.6);
 fill.position.set(-40, 30, -50);
 scene.add(fill);
 
@@ -190,31 +195,16 @@ function updateDust(dt) {
   dustGeo.attributes.aSize.needsUpdate = true;
 }
 
-// ---------------------------------------------------------------- State
-const start = spawnPoint();
-const state = {
-  pos: new THREE.Vector3(start.x, 0, start.z),
-  yaw: start.yaw, flightYaw: start.yaw, speed: 0, vy: 0, grounded: true,
-  pitch: 0, pitchVel: 0, airT: 0, airYaw: 0, crashT: 0,
-  lean: 0, steer: 0, charge: 0, charging: false,
-  whip: 0, whipT: 0, combo: 1, comboT: 0, noInputT: 0,
-  surfVy: 0, spinVis: 0, weightPitch: 0, holdW: false, holdS: false,
-  slope: 0, suspY: 0, suspV: 0, wheelie: 0, yawRate: 0, prevH: 0,
-  weight: 0, frontLoad: 0.5, onTrack: true, half: false, lapS: 0,
-};
-state.pos.y = groundHeight(state.pos.x, state.pos.z);
-state.prevH = state.pos.y;
-const lastSafe = state.pos.clone();
-
+// ---------------------------------------------------------------- Spielstand
 const keys = Object.create(null);
 const touch = { gas: false, brake: false, left: false, right: false, jump: false, lean: false };
 
 let started = false, finished = false;
 let runTime = 0, lapTime = 0, lap = 1, points = 0, crashes = 0;
-let pitchVis = 0, shake = 0, safeTimer = 0, hudTimer = 0;
+let combo = 1, comboT = 0;
+let pitchVis = 0, shake = 0;
 
 const fmt = (t) => t.toFixed(2).replace('.', ',') + ' s';
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
 function readBest() {
   try {
@@ -245,14 +235,11 @@ function startRun() {
 function finishRun() {
   if (finished) return;
   finished = true;
-  state.charging = false;
-  state.charge = 0;
   if (ui.finishTime) ui.finishTime.textContent = fmt(runTime);
-  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? '\u2014' : fmt(bestCache);
+  if (ui.finishBest) ui.finishBest.textContent = bestCache === null ? '—' : fmt(bestCache);
   if (ui.finishPoints) ui.finishPoints.textContent = String(points);
-  if (ui.finishNote) ui.finishNote.textContent = LAPS + ' Runden gefahren \u2014 Punkte: ' + points;
+  if (ui.finishNote) ui.finishNote.textContent = LAPS + ' Runden gefahren — Punkte: ' + points;
   if (ui.finish) ui.finish.classList.add('show');
-  state.speed = 0;
 }
 
 function completeLap() {
@@ -270,47 +257,47 @@ function completeLap() {
 }
 
 function crash(reason) {
-  if (state.crashT > 0) return;
-  state.crashT = 1.1;
   crashes++;
-  state.combo = 1;
-  state.comboT = 0;
-  state.charging = false;
-  state.charge = 0;
+  combo = 1;
+  comboT = 0;
   flash(reason);
-  state.speed *= 0.15;
   shake = 0.5;
 }
 
-function respawn() {
-  state.pos.copy(lastSafe);
-  state.pos.y = groundHeight(state.pos.x, state.pos.z);
-  state.speed = 0; state.vy = 0; state.pitch = 0; state.pitchVel = 0;
-  state.grounded = true; state.crashT = 0; state.lean = 0;
-  state.whip = 0; state.whipT = 0; state.airYaw = 0; state.airT = 0;
-  state.charge = 0; state.charging = false;
-  state.yaw = state.flightYaw;
-  state.suspY = 0; state.suspV = 0; state.wheelie = 0; state.weight = 0;
-  state.prevH = state.pos.y;
-  pitchVis = 0;
-}
+// ---------------------------------------------------------------- Simulation
+const sim = createSim({
+  onCrash: (reason) => crash(reason),
+  onRespawn: () => { pitchVis = 0; },
+  onLap: () => { if (started && !finished) completeLap(); },
+  onTakeoff: () => { lastPitch = sim.state.pitch; },
+  onLand: (ev) => {
+    let gained = 0;
+    const names = [];
+    if (ev.airT > 0.45) gained += 80 + Math.round(ev.airT * 200);
+    if (ev.flips > 0) { gained += 600 * ev.flips; names.push((ev.flips > 1 ? ev.flips + 'x ' : '') + 'FLIP'); }
+    if (ev.spins > 0) { gained += 450 * ev.spins; names.push((ev.spins > 1 ? ev.spins + 'x ' : '') + '360'); }
+    if (ev.whip > 0.18) { gained += 220; names.push('WHIP'); }
+    if (gained > 0 && ev.clean) { gained = Math.round(gained * 1.35); names.push('CLEAN'); }
+    if (gained > 0) {
+      const total = Math.round(gained * combo);
+      points += total;
+      combo = Math.min(5, combo + 0.5);
+      comboT = 3.5;
+      flash(names.join(' + ') + '  +' + total + (combo > 1.001 ? '  x' + combo.toFixed(1) : ''));
+    }
+    pitchVis = lastPitch - Math.round(lastPitch / TAU) * TAU;
+    shake = Math.max(shake, Math.min(0.5, ev.impact * 0.022));
+  },
+});
+const state = sim.state;
+let lastPitch = 0;
 
 function reset() {
-  const p = spawnPoint();
-  started = false; finished = false; runTime = 0; lapTime = 0; lap = 1; points = 0; crashes = 0;
+  started = false; finished = false;
+  runTime = 0; lapTime = 0; lap = 1; points = 0; crashes = 0;
+  combo = 1; comboT = 0;
   shake = 0; pitchVis = 0;
-  state.pos.set(p.x, 0, p.z);
-  state.pos.y = groundHeight(p.x, p.z);
-  state.yaw = p.yaw; state.flightYaw = p.yaw; state.speed = 0; state.vy = 0;
-  state.grounded = true; state.pitch = 0; state.pitchVel = 0;
-  state.airT = 0; state.airYaw = 0; state.crashT = 0; state.lean = 0;
-  state.steer = 0; state.charge = 0; state.charging = false;
-  state.whip = 0; state.whipT = 0; state.combo = 1; state.comboT = 0;
-  state.noInputT = 0; state.surfVy = 0; state.spinVis = 0;
-  state.weightPitch = 0; state.suspY = 0; state.suspV = 0; state.wheelie = 0;
-  state.weight = 0; state.half = false; state.lapS = 0;
-  state.prevH = state.pos.y;
-  lastSafe.copy(state.pos);
+  sim.reset();
   if (ui.start) ui.start.classList.remove('show');
   if (ui.finish) ui.finish.classList.remove('show');
   updateCamera(0.016, true);
@@ -327,298 +314,30 @@ function readInput() {
   const back = !!(keys['ControlLeft'] || keys['ControlRight'] || keys['KeyC'] || touch.lean);
   const fwd = !!(keys['ShiftLeft'] || keys['ShiftRight']);
   return {
-    gas, brake, jump, back, fwd,
+    gas: gas ? 1 : 0, brake: brake ? 1 : 0, jump,
+    back: back ? 1 : 0, fwd: fwd ? 1 : 0,
     steer: (right ? 1 : 0) - (left ? 1 : 0),
     any: gas || brake || right || left || jump || back || fwd,
   };
 }
 
-function probeGround(x, z, yaw) {
-  const fx = Math.cos(yaw), fz = Math.sin(yaw);
-  const hF = groundHeight(x + fx * (WHEELBASE * 0.5), z + fz * (WHEELBASE * 0.5));
-  const hR = groundHeight(x - fx * (WHEELBASE * 0.5), z - fz * (WHEELBASE * 0.5));
-  return { hF, hR, h: (hF + hR) * 0.5, slope: Math.atan2(hF - hR, WHEELBASE) };
-}
-
-function contactHeight(g, frontLoad) {
-  return g.hR + (g.hF - g.hR) * frontLoad;
-}
-
-function takeOff(power) {
-  state.grounded = false;
-  state.holdW = !!(keys['KeyW'] || keys['ArrowUp'] || touch.gas);
-  state.holdS = !!(keys['KeyS'] || keys['ArrowDown'] || touch.brake);
-  state.vy = power + Math.max(0, state.vy) * 0.55;
-  state.pos.y += 0.01;
-  state.flightYaw = state.yaw;
-  state.airT = 0;
-  state.airYaw = 0;
-  state.pitchVel = 0.85 + Math.max(0, state.slope) * 1.6 + state.wheelie * 1.2;
-  state.whip = 0;
-  state.whipT = 0;
-  state.noInputT = 0;
-  state.suspV += 1.2;
-}
-
-function land(h, impact, slope) {
-  const residual = state.pitch - Math.round(state.pitch / TAU) * TAU;
-  const slopeDiff = Math.abs(residual - slope);
-  const flips = Math.round(Math.abs(state.pitch) / TAU);
-  const spins = Math.round(Math.abs(state.airYaw) / TAU);
-  const airT = state.airT;
-
-  state.pos.y = h;
-  state.grounded = true;
-  state.yaw = state.flightYaw;
-  state.suspV -= Math.min(9, impact * 0.55);
-  state.suspY = Math.min(SUSP_TRAVEL, state.suspY + Math.min(0.2, impact * 0.02));
-  shake = Math.min(0.5, impact * 0.024);
-
-  if (slopeDiff > CRASH_ANGLE || (impact > 21 && slopeDiff > 0.55)) {
-    state.pitch = 0;
-    state.pitchVel = 0;
-    state.airT = 0;
-    state.whip = 0;
-    state.whipT = 0;
-    pitchVis = residual;
-    crash('Sturz \u2014 schlecht gelandet');
-    return;
-  }
-
-  let gained = 0;
-  const names = [];
-  if (airT > 0.45) gained += 80 + Math.round(airT * 200);
-  if (flips > 0) { gained += 600 * flips; names.push((flips > 1 ? flips + 'x ' : '') + 'FLIP'); }
-  if (spins > 0) { gained += 450 * spins; names.push((spins > 1 ? spins + 'x ' : '') + '360'); }
-  if (state.whipT > 0.18) { gained += 220; names.push('WHIP'); }
-  if (gained > 0 && airT > 0.45 && slopeDiff < 0.25) {
-    gained = Math.round(gained * 1.35);
-    names.push('CLEAN');
-  }
-
-  if (gained > 0) {
-    const mult = state.combo;
-    const total = Math.round(gained * mult);
-    points += total;
-    state.combo = Math.min(5, state.combo + 0.5);
-    state.comboT = 3.5;
-    flash(names.join(' + ') + '  +' + total + (mult > 1.001 ? '  x' + mult.toFixed(1) : ''));
-  }
-  state.pitch = 0;
-  state.pitchVel = 0;
-  pitchVis = residual;
-  state.airT = 0;
-  state.airYaw = 0;
-  state.whip = 0;
-  state.whipT = 0;
-  state.speed *= 0.99;
-}
-
-function physics(dt) {
-  const inp = readInput();
-  if (inp.any) startRun();
-
-  const weightTarget = (inp.back ? -1 : 0) + (inp.fwd ? 1 : 0);
-  state.weight += (weightTarget - state.weight) * (1 - Math.exp(-9 * dt));
-
-  if (state.crashT > 0) {
-    state.crashT -= dt;
-    _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
-    state.speed *= Math.max(0, 1 - 3.2 * dt);
-    state.pos.x += _fwd.x * state.speed * dt;
-    state.pos.z += _fwd.z * state.speed * dt;
-    state.vy -= G * dt;
-    state.pos.y += state.vy * dt;
-    const g = probeGround(state.pos.x, state.pos.z, state.yaw);
-    if (state.pos.y < g.h) { state.pos.y = g.h; state.vy = 0; }
-    if (state.crashT <= 0) respawn();
-    return;
-  }
-
-  if (state.comboT > 0) {
-    state.comboT -= dt;
-    if (state.comboT <= 0) state.combo = 1;
-  }
-
-  if (state.grounded) {
-    if (inp.jump && !state.charging) {
-      state.charging = true;
-      state.charge = 0;
-    } else if (inp.jump) {
-      state.charge = Math.min(1, state.charge + dt / CHARGE_TIME);
-      state.suspY = Math.min(SUSP_TRAVEL, state.suspY + dt * 0.5);
-    } else if (state.charging) {
-      const power = JUMP_MIN + state.charge * (JUMP_MAX - JUMP_MIN);
-      state.charging = false;
-      state.charge = 0;
-      takeOff(power);
-      return;
-    }
-  } else if (state.charging) {
-    state.charging = false;
-    state.charge = 0;
-  }
-
-  const ti = trackInfo(state.pos.x, state.pos.z);
-  state.onTrack = ti.dist < TRACK_HALF + 1.0;
-  const surface = ti.dist < TRACK_HALF ? surfaceAt(ti.s) : 'dirt';
-  const grip = surface === 'sand' ? 0.74 : 1;
-
-  if (ti.dist < TRACK_HALF + 3) {
-    if (ti.s > 0.5) state.half = true;
-    if (state.half && ti.s < 0.12 && state.lapS > 0.5) {
-      state.half = false;
-      if (started && !finished) completeLap();
-    }
-    state.lapS = ti.s;
-  }
-
-  const accel = inp.gas ? 1 : inp.brake ? -1 : 0;
-  const frontTarget = clamp(0.5 + state.weight * 0.5 - accel * 0.12 - Math.max(0, state.speed) * 0.004, 0.02, 0.98);
-  state.frontLoad += (frontTarget - state.frontLoad) * (1 - Math.exp(-7 * dt));
-
-  const before = probeGround(state.pos.x, state.pos.z, state.yaw);
-
-  if (state.grounded) {
-    const maxSpd = MAX_SPEED * (state.onTrack ? 1 : 0.62) * grip;
-    let a = 0;
-    if (inp.gas) a += (state.onTrack ? 19 : 8) * grip;
-    if (inp.brake) a -= (state.onTrack ? 28 : 16) * grip;
-    a -= Math.sin(before.slope) * 10 * (state.speed > 2 ? 1 : 0);
-    state.speed += a * dt;
-
-    const resist = state.speed * Math.abs(state.speed) * 0.0014 + Math.sign(state.speed) * 0.7;
-    state.speed -= resist * dt * (inp.gas || inp.brake ? 0.3 : 1);
-
-    if (state.speed > maxSpd) state.speed += (maxSpd - state.speed) * Math.min(1, 3.2 * dt);
-    if (state.speed < -8) state.speed = -8;
-    if (Math.abs(state.speed) < 0.35 && !inp.gas && !inp.brake) state.speed = 0;
-
-    const spd = Math.abs(state.speed);
-    const agility = (3.1 - 2.3 * Math.min(1, spd / MAX_SPEED)) * Math.min(1, 0.35 + spd / 5);
-    const load = 0.72 + state.frontLoad * 0.55;
-    state.yawRate = inp.steer * agility * load * Math.sign(state.speed || 1) * grip;
-    if (spd > 0.3) state.yaw += state.yawRate * dt;
-    state.steer += (inp.steer - state.steer) * Math.min(1, 10 * dt);
-
-    _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
-    state.flightYaw = state.yaw;
-    state.pos.x += _fwd.x * state.speed * dt;
-    state.pos.z += _fwd.z * state.speed * dt;
-
-    safeTimer += dt;
-    if (safeTimer > 0.35 && state.onTrack && Math.abs(state.speed) > 3) {
-      safeTimer = 0;
-      lastSafe.copy(state.pos);
-    }
-
-    const thr = inp.gas ? 1 : 0;
-    const wheelieTarget = Math.max(0, -state.weight) * (0.10 + 0.20 * thr) * Math.min(1, spd / 4);
-    const dive = Math.max(0, state.weight) * 0.12 * Math.min(1, spd / 6);
-    state.weightPitch += ((wheelieTarget - dive) - state.weightPitch) * (1 - Math.exp(-6 * dt));
-    state.wheelie = state.weightPitch;
-    if (state.wheelie > 1.05) crash('Looping \u2014 zu weit zurueckgelehnt');
-  } else {
-    state.airYaw += inp.steer * 3.3 * dt;
-
-    const pitchIn = (inp.fwd ? 1 : 0) - (inp.back ? 1 : 0);
-    if (pitchIn !== 0) state.noInputT = 0; else state.noInputT += dt;
-
-    state.pitchVel += pitchIn * 12.5 * dt;
-    state.pitchVel *= Math.max(0, 1 - 1.5 * dt);
-    state.pitchVel = Math.max(-7.5, Math.min(7.5, state.pitchVel));
-    state.pitch += state.pitchVel * dt;
-
-    if (state.noInputT > 0.35) {
-      const target = Math.round(state.pitch / TAU) * TAU;
-      state.pitch += (target - state.pitch) * Math.min(1, 2.4 * dt);
-      state.pitchVel *= Math.max(0, 1 - 3 * dt);
-    }
-
-    const whipTarget = inp.steer * 0.9;
-    state.whip += (whipTarget - state.whip) * (1 - Math.exp(-7 * dt));
-    if (Math.abs(state.whip) > 0.55) state.whipT += dt; else state.whipT = 0;
-
-    _fwd.set(Math.cos(state.flightYaw), 0, Math.sin(state.flightYaw));
-    state.pos.x += _fwd.x * state.speed * dt;
-    state.pos.z += _fwd.z * state.speed * dt;
-
-    state.weightPitch += (0 - state.weightPitch) * (1 - Math.exp(-6 * dt));
-    state.wheelie *= Math.max(0, 1 - 4 * dt);
-  }
-
-  const now = probeGround(state.pos.x, state.pos.z, state.grounded ? state.yaw : state.flightYaw);
-  state.slope = Math.atan2(now.hF - now.hR, WHEELBASE);
-  const contact = contactHeight(now, state.frontLoad);
-
-  const climb = (contact - state.prevH) / dt;
-  state.prevH = contact;
-  state.surfVy += (climb - state.surfVy) * (1 - Math.exp(-18 * dt));
-
-  state.vy -= G * dt;
-  state.pos.y += state.vy * dt;
-
-  const gap = state.pos.y - contact;
-  const softBump = Math.abs(state.surfVy) < 7 && Math.abs(state.speed) > 9;
-  if (gap <= 0 || (state.grounded && gap <= SUSP_TRAVEL && state.vy <= 2.2)) {
-    const impact = -state.vy;
-    const wasAir = !state.grounded && state.airT > 0.02;
-    state.pos.y = contact;
-    state.vy = softBump
-      ? Math.max(0, Math.min(state.surfVy * 0.25, 3.2))
-      : Math.max(0, Math.min(state.surfVy, 22));
-    if (wasAir) land(contact, impact, state.slope);
-    state.grounded = true;
-    state.suspY = Math.min(SUSP_TRAVEL, state.suspY * 0.9 + Math.max(0, impact) * 0.012);
-    if (state.frontLoad < 0.42) {
-      state.pitch = Math.max(0, state.pitch);
-    }
-  } else {
-    if (state.grounded) {
-      state.grounded = false;
-      state.airT = 0;
-      state.airYaw = 0;
-      state.whip = 0;
-      state.whipT = 0;
-      state.pitchVel = 0;
-      state.flightYaw = state.yaw;
-      state.holdW = !!(keys['KeyW'] || keys['ArrowUp'] || touch.gas);
-      state.holdS = !!(keys['KeyS'] || keys['ArrowDown'] || touch.brake);
-    }
-    state.airT += dt;
-  }
-
-  const bx = ARENA_X - 1.2, bz = ARENA_Z - 1.2;
-  if (Math.abs(state.pos.x) > bx || Math.abs(state.pos.z) > bz) {
-    state.pos.x = clamp(state.pos.x, -bx, bx);
-    state.pos.z = clamp(state.pos.z, -bz, bz);
-    if (Math.abs(state.speed) > 16) crash('Bande getroffen');
-    state.speed *= 0.25;
-  }
-}
-
+// ---------------------------------------------------------------- Optik Bike
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _m = new THREE.Matrix4();
 
 function updateBikeVisual(dt) {
-  const g = probeGround(state.pos.x, state.pos.z, state.yaw);
-  bikeRoot.position.set(state.pos.x, state.pos.y, state.pos.z);
+  bikeRoot.position.copy(state.pos);
 
-  const slopePitch = state.grounded ? Math.atan2(g.hR - g.hF, WHEELBASE) : state.slope;
-  const targetPitch = state.grounded ? slopePitch + state.wheelie : state.pitch;
-  const k = 1 - Math.exp(-(state.grounded ? 16 : 60) * dt);
+  if (!state.grounded) lastPitch = state.pitch;
+  const targetPitch = state.pitch;
+  const k = 1 - Math.exp(-(state.grounded ? 14 : 45) * dt);
   pitchVis += (targetPitch - pitchVis) * k;
-
-  const targetLean = state.grounded
-    ? state.steer * 0.26 * Math.min(1, Math.abs(state.speed) / 14)
-    : 0;
-  state.lean += (targetLean - state.lean) * (1 - Math.exp(-9 * dt));
 
   _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
   _up.set(0, 1, 0);
   if (state.grounded) {
-    const tilt = Math.atan2(g.hF - g.hR, WHEELBASE);
+    const tilt = sim.contact.slope;
     _up.set(-Math.sin(tilt) * Math.cos(state.yaw), Math.cos(tilt), -Math.sin(tilt) * Math.sin(state.yaw)).normalize();
     _fwd.addScaledVector(_up, -_fwd.dot(_up)).normalize();
   }
@@ -627,40 +346,43 @@ function updateBikeVisual(dt) {
   bikeRoot.quaternion.setFromRotationMatrix(_m);
 
   let roll = state.lean + state.whip;
-  if (state.crashT > 0) roll += Math.min(1, (1.1 - state.crashT) / 0.3) * 1.1;
+  if (state.crashT > 0) roll += Math.min(1, (1.15 - state.crashT) / 0.3) * 1.1;
   bikeTilt.rotation.x = roll;
-  pitchGroup.rotation.z = pitchVis;
+
+  // Federweg: vorn eintauchen hebt die Nase nicht, es senkt nur das Rad
+  const dive = (state.suspF - state.suspR) * 0.35;
+  pitchGroup.rotation.z = pitchVis + dive;
 
   const spinTarget = state.grounded ? 0 : state.airYaw;
-  state.spinVis += (spinTarget - state.spinVis) * (1 - Math.exp(-(state.grounded ? 14 : 40) * dt));
-  spinGroup.rotation.y = state.spinVis;
+  const spinVis = (state.spinVis || 0) + (spinTarget - (state.spinVis || 0)) * (1 - Math.exp(-(state.grounded ? 14 : 40) * dt));
+  state.spinVis = spinVis;
+  spinGroup.rotation.y = spinVis;
 
-  const half = WHEELBASE * 0.5;
-  const lift = Math.sin(clamp(pitchVis, -1.4, 1.4)) * half;
-  const squat = state.charging ? state.charge * 0.11 : 0;
-  spinGroup.position.y = -Math.max(0, state.suspY) * 0.25 - squat + Math.max(0, lift);
-  spinGroup.rotation.x = -Math.max(0, state.suspY) * 0.35;
+  const lift = Math.sin(Math.max(0, Math.min(1.4, pitchVis))) * SPEC.wheelbase * 0.5;
+  spinGroup.position.y = -Math.max(0, state.suspR) * 0.45 - Math.max(0, lift) * 0.6;
+  spinGroup.rotation.x = -Math.max(0, state.suspF) * 0.3;
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
   if (bike.steer) bike.steer.rotation.y = -state.steer * 0.16;
 
-  if (state.grounded && Math.abs(state.speed) > 5) {
-    dustSpawn += dt;
-    const rate = Math.min(0.05, 1.6 / (6 + Math.abs(state.speed)));
+  if (state.grounded && Math.abs(state.speed) > 2.5) {
+    dustSpawn += dt * (1 + state.slip * 2);
+    const rate = Math.min(0.06, 1.6 / (6 + Math.abs(state.speed)));
     while (dustSpawn > rate) {
       dustSpawn -= rate;
       const back = -1.0;
       const px = state.pos.x + _fwd.x * back + (Math.random() - 0.5) * 0.4;
       const pz = state.pos.z + _fwd.z * back + (Math.random() - 0.5) * 0.4;
       spawnDust(px, state.pos.y + 0.12, pz,
-        -_fwd.x * Math.random() * 2.2 + (Math.random() - 0.5),
-        0.6 + Math.random() * 1.4,
-        -_fwd.z * Math.random() * 2.2 + (Math.random() - 0.5));
+        -_fwd.x * Math.random() * 1.8 + (Math.random() - 0.5),
+        0.6 + Math.random() * 1.2,
+        -_fwd.z * Math.random() * 1.8 + (Math.random() - 0.5));
     }
   }
   updateDust(dt);
 }
 
+// ---------------------------------------------------------------- Kamera
 const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
@@ -677,16 +399,16 @@ function updateCamera(dt, snap) {
   const spd = Math.abs(state.speed);
   _fwd.set(Math.cos(state.yaw), 0, Math.sin(state.yaw));
 
-  const dist = 5.9 + Math.min(2.8, spd * 0.064);
-  const height = 2.3 + (state.grounded ? 0 : 0.45);
+  const dist = 5.4 + Math.min(2.4, spd * 0.09);
+  const height = 2.15 + (state.grounded ? 0 : 0.4);
 
   _camTarget.copy(state.pos).addScaledVector(_fwd, -dist);
   _camTarget.y = state.pos.y + height;
-  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.7;
+  const minY = groundHeight(_camTarget.x, _camTarget.z) + 1.6;
   if (_camTarget.y < minY) _camTarget.y = minY;
 
-  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.8);
-  _lookTarget.y = state.pos.y + 1.2;
+  _lookTarget.copy(state.pos).addScaledVector(_fwd, 4.2);
+  _lookTarget.y = state.pos.y + 1.15;
 
   if (snap) {
     camPos.copy(_camTarget);
@@ -705,7 +427,7 @@ function updateCamera(dt, snap) {
   camera.lookAt(camLook);
   camera.rotation.z += state.lean * 0.05;
 
-  const targetFov = 60 + Math.min(17, spd * 0.42);
+  const targetFov = 58 + Math.min(13, spd * 0.5);
   camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-5 * dt));
   camera.updateProjectionMatrix();
 }
@@ -716,6 +438,8 @@ function updateSun() {
   sun.target.updateMatrixWorld();
 }
 
+// ---------------------------------------------------------------- HUD
+let hudTimer = 0;
 function updateHud(dt) {
   hudTimer += dt;
   if (hudTimer < 0.06) return;
@@ -725,7 +449,7 @@ function updateHud(dt) {
   ui.points.textContent = String(points);
   ui.crashes.textContent = String(crashes);
   const b = bestTime();
-  ui.best.textContent = b === null ? '\u2014' : fmt(b);
+  ui.best.textContent = b === null ? '—' : fmt(b);
   if (ui.lap) ui.lap.textContent = 'Runde ' + Math.min(lap, LAPS) + ' / ' + LAPS;
 
   if (!state.grounded && state.airT > 0.12) {
@@ -739,9 +463,9 @@ function updateHud(dt) {
   if (ui.chargeFill) ui.chargeFill.style.width = Math.round(state.charge * 100) + '%';
 
   if (ui.combo) {
-    if (state.combo > 1.001) {
+    if (combo > 1.001) {
       ui.combo.style.opacity = '1';
-      ui.combo.textContent = 'COMBO x' + state.combo.toFixed(1);
+      ui.combo.textContent = 'COMBO x' + combo.toFixed(1);
     } else {
       ui.combo.style.opacity = '0';
     }
@@ -765,6 +489,7 @@ function updatePerf(dt) {
   }
 }
 
+// ---------------------------------------------------------------- Eingabe
 window.addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'KeyR') reset();
@@ -773,8 +498,6 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
   keys[e.code] = false;
-  if (e.code === 'KeyW' || e.code === 'ArrowUp') state.holdW = false;
-  if (e.code === 'KeyS' || e.code === 'ArrowDown') state.holdS = false;
 });
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 
@@ -788,12 +511,7 @@ if (touchRoot) {
   const bind = (el) => {
     const key = el.getAttribute('data-k');
     const onStart = (e) => { e.preventDefault(); touch[key] = true; startRun(); };
-    const onEnd = (e) => {
-      e.preventDefault();
-      touch[key] = false;
-      if (key === 'gas') state.holdW = false;
-      if (key === 'brake') state.holdS = false;
-    };
+    const onEnd = (e) => { e.preventDefault(); touch[key] = false; };
     el.addEventListener('pointerdown', onStart);
     el.addEventListener('pointerup', onEnd);
     el.addEventListener('pointercancel', onEnd);
@@ -815,7 +533,7 @@ let lastTime = performance.now();
 let acc = 0;
 
 window.__game = {
-  scene, bike, state, camera,
+  scene, bike, state, camera, sim, spec: SPEC,
   look(px, py, pz, tx, ty, tz) {
     camOverride = { pos: new THREE.Vector3(px, py, pz), target: new THREE.Vector3(tx, ty, tz) };
   },
@@ -826,7 +544,15 @@ window.__info = {
   ready: true,
   get bikeLoaded() { return bikeLoaded; },
   get riderLoaded() { return riderLoaded; },
-  get state() { return { x: state.pos.x, y: state.pos.y, z: state.pos.z, speed: state.speed, grounded: state.grounded }; },
+  get state() {
+    return {
+      x: state.pos.x, y: state.pos.y, z: state.pos.z,
+      speed: state.speed, kmh: Math.round(Math.abs(state.speed) * 3.6),
+      grounded: state.grounded, gear: state.gear, rpm: Math.round(state.rpm),
+      lean: +state.lean.toFixed(2), pitch: +state.pitch.toFixed(2),
+      suspF: +state.suspF.toFixed(3), suspR: +state.suspR.toFixed(3),
+    };
+  },
   get wheels() { return bike.wheels.length; },
   get track() { return trackInfo(state.pos.x, state.pos.z).s; },
 };
@@ -835,14 +561,18 @@ function frame(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
+  const inp = readInput();
+  if (inp.any) startRun();
+  if (comboT > 0) { comboT -= dt; if (comboT <= 0) combo = 1; }
+
   acc += dt;
   let guard = 0;
-  while (acc >= STEP && guard < 8) {
-    physics(STEP);
-    acc -= STEP;
+  while (acc >= SIM_STEP && guard < 10) {
+    sim.step(SIM_STEP, inp);
+    acc -= SIM_STEP;
     guard++;
   }
-  if (guard >= 8) acc = 0;
+  if (guard >= 10) acc = 0;
 
   if (started && !finished) { runTime += dt; lapTime += dt; }
   updateBikeVisual(dt);
