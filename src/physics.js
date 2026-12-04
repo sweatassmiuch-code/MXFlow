@@ -63,6 +63,8 @@ export function createSim(hooks) {
     lean: 0, steer: 0,
     charge: 0, charging: false,
     whip: 0, whipT: 0,
+    roll: 0, rollVel: 0,     // Tabletop / Barrel Roll um die Fahrtrichtung
+    wheelieT: 0, stoppieT: 0, stoppie: 0,
     weight: 0,                // -1 hinten, +1 vorn
     frontLoad: 0.54,          // Anteil der Last auf dem Vorderrad
     suspF: 0, suspR: 0,       // Federweg in m (visual + Durchschlagen)
@@ -96,6 +98,8 @@ export function createSim(hooks) {
     state.lean = 0; state.steer = 0;
     state.charge = 0; state.charging = false;
     state.whip = 0; state.whipT = 0;
+    state.roll = 0; state.rollVel = 0;
+    state.wheelieT = 0; state.stoppieT = 0; state.stoppie = 0;
     state.weight = 0; state.frontLoad = 0.54;
     state.suspF = 0; state.suspR = 0; state.suspVF = 0; state.suspVR = 0;
     state.wheelie = 0; state.yawRate = 0;
@@ -126,6 +130,8 @@ export function createSim(hooks) {
     state.lean = 0; state.whip = 0; state.whipT = 0;
     state.airYaw = 0; state.airT = 0;
     state.charge = 0; state.charging = false;
+    state.roll = 0; state.rollVel = 0;
+    state.wheelieT = 0; state.stoppieT = 0; state.stoppie = 0;
     state.yaw = state.flightYaw;
     state.suspF = 0; state.suspR = 0; state.suspVF = 0; state.suspVR = 0;
     state.wheelie = 0; state.weight = 0;
@@ -181,6 +187,14 @@ export function createSim(hooks) {
     state.whip += (whipTarget - state.whip) * (1 - Math.exp(-6 * dt));
     if (Math.abs(state.whip) > 0.55) state.whipT += dt; else state.whipT = 0;
 
+    // Tabletop und Barrel Roll: Q/E rollen das Bike um die Fahrtrichtung.
+    // Ohne Impuls richtet es sich wieder auf, damit die Landung nicht zufaellig
+    // quer wird. Mehr als zwei Umdrehungen sind nicht drin.
+    const rollTarget = (inp.roll || 0) * 5.4;
+    state.rollVel += (rollTarget - state.rollVel) * (1 - Math.exp(-9 * dt));
+    state.roll += state.rollVel * dt;
+    state.roll = clamp(state.roll, -TAU * 2, TAU * 2);
+
     const fx = Math.cos(state.flightYaw), fz = Math.sin(state.flightYaw);
     const drag = DRAG * state.speed * Math.abs(state.speed);
     const decel = drag / SPEC.mass;
@@ -209,6 +223,10 @@ export function createSim(hooks) {
     const airT = state.airT;
     const impact = Math.max(0, -state.vy);
 
+    const rollTurns = Math.round(Math.abs(state.roll) / TAU);
+    const rollRes = state.roll - Math.round(state.roll / TAU) * TAU;
+    const rollDone = Math.abs(state.roll) > 0.55;
+
     state.grounded = true;
     state.groundCool = 0.12;
     state.yaw = state.flightYaw;
@@ -217,6 +235,8 @@ export function createSim(hooks) {
     state.pitchVel = 0;
     state.vy = 0;
     state.bottomed = false;
+    state.roll = 0;
+    state.rollVel = 0;
 
     // Der Aufprall geht in die Federung: Impuls in die Daempfungsgeschwindigkeit.
     // Die Feder schluckt bis etwa 7 m/s, darueber wird es ungemuetlich.
@@ -224,10 +244,11 @@ export function createSim(hooks) {
     state.suspVF += hit * 0.30;
     state.suspVR += hit * 0.34;
 
-    if (slopeDiff > 1.55 || (impact > 9.5 && slopeDiff > 1.0) || impact > 21) {
+    if (slopeDiff > 1.55 || (impact > 9.5 && slopeDiff > 1.0) || impact > 21
+      || (airT > 0.25 && rollTurns === 0 && Math.abs(rollRes) > 1.05)) {
       state.airT = 0;
       state.whip = 0; state.whipT = 0;
-      crash('Sturz - schlecht gelandet');
+      crash(rollTurns === 0 && Math.abs(rollRes) > 1.05 ? 'Sturz - quer gelandet' : 'Sturz - schlecht gelandet');
       return;
     }
 
@@ -243,7 +264,10 @@ export function createSim(hooks) {
     const whip = state.whipT;
     state.airT = 0;
     state.whip = 0; state.whipT = 0;
-    emit('onLand', { airT, flips, spins, whip, impact, clean, slopeDiff, slope, residual });
+    emit('onLand', {
+      airT, flips, spins, whip, impact, clean, slopeDiff, slope, residual,
+      rolls: rollTurns, tabletop: rollTurns === 0 && rollDone, rollRes,
+    });
   }
 
   // ------------------------------------------------------------ Hauptschritt
@@ -400,6 +424,7 @@ export function createSim(hooks) {
         state.airYaw = 0;
         state.pitchVel = 0.5 + Math.max(0, state.slope) * 1.1;
         state.whip = 0; state.whipT = 0;
+        state.roll = 0; state.rollVel = 0;
         state.suspF = 0; state.suspR = 0;
         state.suspVF = -2.5; state.suspVR = -2.5;
         emit('onTakeoff', charge);
@@ -413,6 +438,21 @@ export function createSim(hooks) {
       const wheelieTarget = leanBack * Math.min(1, spd / 5) * (0.5 + 0.6 * throttleNow);
       state.wheelie += (wheelieTarget - state.wheelie) * (1 - Math.exp(-5.5 * dt));
       if (state.wheelie > 1.5) crash('Looping - zu weit zurueckgelehnt');
+
+      // Wheelie und Stoppie zaehlen: gehaltene Tricks geben Punkte, sobald sie
+      // wieder sauber auf beiden Raedern stehen.
+      if (state.wheelie > 0.6 && spd > 2) state.wheelieT += dt;
+      else if (state.wheelieT > 0) {
+        if (state.wheelieT > 0.9) emit('onWheelie', state.wheelieT);
+        state.wheelieT = 0;
+      }
+      const stoppieNow = brake && state.weight > 0.3 && spd > 3.5;
+      state.stoppie += ((stoppieNow ? 1 : 0) - state.stoppie) * (1 - Math.exp(-9 * dt));
+      if (state.stoppie > 0.6) state.stoppieT += dt;
+      else if (state.stoppieT > 0) {
+        if (state.stoppieT > 0.55) emit('onStoppie', state.stoppieT);
+        state.stoppieT = 0;
+      }
 
       // Abheben: physikalisch, wenn die Kuppe schneller wegfaellt, als die
       // Schwerkraft das Bike auf dem Boden halten kann (v^2 * Kuppenkruemmung
@@ -430,7 +470,7 @@ export function createSim(hooks) {
       // verlaengerte Linie. Ueber Wellen rollt das Bike, statt dauernd zu huepfen.
       const drop = (groundH + Math.tan(state.slope) * look) - hAhead;
       // Zusatzprobe ueber 5 m: eine Welle liegt dahinter schon wieder auf
-      // gleicher Hoehe, eine echte Kante faellt weiter ab. Ohne das huepfte das
+      // gleicher Hoehe, eine echte Kante faellt weiter ab. Ohne das hüpfte das
       // Bike auf jeder Welle.
       const far = 5.0;
       const bigDrop = (groundH + Math.tan(state.slope) * far)
@@ -442,6 +482,7 @@ export function createSim(hooks) {
         state.airT = 0;
         state.airYaw = 0;
         state.pitchVel = 0.3 + Math.max(0, state.slope) * 0.8;
+        state.roll = 0; state.rollVel = 0;
         state.suspF = 0; state.suspR = 0;
         state.suspVF = -1.5; state.suspVR = -1.5;
         emit('onTakeoff', 0);
