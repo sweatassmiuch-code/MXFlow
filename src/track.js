@@ -1,15 +1,13 @@
 import * as THREE from 'three';
-import { dirtMaps } from './ground.js';
-import { glowTexture } from './look.js';
-import { buildStands } from './stands.js';
+import { dirtMaps, grassMaps } from './ground.js';
+import { buildForest } from './forest.js';
 
 // ------------------------------------------------------------------ Grunddaten
-// Stadion-Arena mit geschlossenem Supercross-Rundkurs: lange Startgerade,
-// vier weite 180er mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
+// Naturstrecke im Wald: geschlossener Rundkurs mit langen Geraden, vier weiten
+// 180ern mit Steilwand, Wellen, Rhythm- und Sprungsektionen.
 export const TRACK_HALF = 5.0;
-export const ARENA_X = 66;
-export const ARENA_Z = 44;
-export const ARENA_WALL = 1.7;
+export const ARENA_X = 130;
+export const ARENA_Z = 110;
 
 // Kontrollpunkte des Rundkurses (x, z), im Uhrzeigersinn
 const CP = [
@@ -221,12 +219,14 @@ function featureHeight(s) {
 export function groundHeight(x, z) {
   const t = trackInfo(x, z);
   const ad = t.dist;
-  let h = 0.22 * Math.sin(x * 0.06 + 1.1) * Math.cos(z * 0.05);
+  let h = 0;
 
   if (ad < TRACK_HALF + 0.4) {
     const t01 = Math.min(1, ad / TRACK_HALF);
     const flat = 1 - smoothstep((t01 - 0.72) / 0.28);
     h += featureHeight(t.s * L) * flat;
+    // leichte Bodenwelle auf der Strecke, kleine Unruhe wie auf einer Naturstrecke
+    h += 0.10 * Math.sin(x * 0.21 + 0.4) * Math.cos(z * 0.17) * (ad / TRACK_HALF);
 
     // Steilwand auf der Aussenseite der Kurve
     const c = t.curv;
@@ -241,13 +241,17 @@ export function groundHeight(x, z) {
     }
   } else {
     const off = ad - TRACK_HALF;
-    h += Math.min(off * 0.10, 1.2);
-    h += Math.sin(x * 0.3 + z * 0.21) * 0.22 * Math.min(1, off * 0.1);
+    // Waldboden: sanfte Huegel, die zur Strecke hin abflachen
+    const k = Math.min(1, off / 14);
+    h += k * (1.7 * Math.sin(x * 0.021 + 0.7) * Math.cos(z * 0.018)
+      + 1.0 * Math.sin(x * 0.037 - z * 0.031));
+    h += Math.min(off * 0.06, 0.9);
+    h += Math.sin(x * 0.3 + z * 0.21) * 0.18 * Math.min(1, off * 0.1);
+    // Rand: Wald wird zum Hang, damit man keine Kante sieht
+    const r = Math.hypot(x, z);
+    const far = smoothstep((r - 72) / 55);
+    h += far * far * (16 + 6 * Math.sin(x * 0.05) * Math.cos(z * 0.045));
   }
-
-  // Rand der Arena leicht anheben, damit nichts ins Nichts laeuft
-  const edge = Math.max(0, (Math.abs(x) - (ARENA_X - 10)) / 10, (Math.abs(z) - (ARENA_Z - 8)) / 8);
-  if (edge > 0) h += edge * edge * 1.6;
   return h;
 }
 
@@ -256,31 +260,6 @@ function canvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   return c;
-}
-
-function sponsorTexture(label, bg, accent) {
-  const c = canvas(512, 64);
-  const g = c.getContext('2d');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 512, 64);
-  g.fillStyle = accent;
-  g.fillRect(0, 0, 512, 5);
-  g.fillRect(0, 59, 512, 5);
-  for (let i = 0; i < 512; i += 32) {
-    g.fillStyle = 'rgba(255,255,255,0.06)';
-    g.beginPath();
-    g.moveTo(i, 0); g.lineTo(i + 14, 0); g.lineTo(i - 16, 64); g.lineTo(i - 30, 64);
-    g.closePath(); g.fill();
-  }
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 34px ui-sans-serif, system-ui, sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(label, 256, 34);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
 }
 
 function bannerTexture(text, bg) {
@@ -305,15 +284,15 @@ function bannerTexture(text, bg) {
 }
 
 // ------------------------------------------------------------------ Aufbau
-function buildDeck(scene, dirt) {
+function buildDeck(scene, dirt, grass) {
   const X0 = -ARENA_X, X1 = ARENA_X, Z0 = -ARENA_Z, Z1 = ARENA_Z;
-  const D = 1.5;
+  const D = 2.2;
   const nx = Math.round((X1 - X0) / D) + 1;
   const nz = Math.round((Z1 - Z0) / D) + 1;
   const positions = new Float32Array(nx * nz * 3);
   const uvs = new Float32Array(nx * nz * 2);
-  const colors = new Float32Array(nx * nz * 3);
-  let p = 0, u = 0, c = 0;
+  const mask = new Float32Array(nx * nz);
+  let p = 0, u = 0, m = 0;
   for (let ix = 0; ix < nx; ix++) {
     const x = X0 + ix * D;
     for (let iz = 0; iz < nz; iz++) {
@@ -323,14 +302,9 @@ function buildDeck(scene, dirt) {
       positions[p++] = z;
       uvs[u++] = x / 5;
       uvs[u++] = z / 5;
+      // 0 auf dem Boden der Strecke, 1 im Wald
       const t = trackInfo(x, z);
-      const sand = surfaceAt(t.s) === 'sand' && t.dist < TRACK_HALF;
-      const onTrack = t.dist < TRACK_HALF ? 1 : 0;
-      // Sand heller, Strecke etwas heller als das Umfeld
-      const base = onTrack ? 1.0 : 0.82;
-      colors[c++] = (sand ? 1.05 : 0.94) * base;
-      colors[c++] = (sand ? 0.98 : 0.86) * base;
-      colors[c++] = (sand ? 0.80 : 0.74) * base;
+      mask[m++] = smoothstep((t.dist - TRACK_HALF + 1.2) / 2.6);
     }
   }
   const idx = [];
@@ -343,21 +317,35 @@ function buildDeck(scene, dirt) {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.setAttribute('aGrass', new THREE.BufferAttribute(mask, 1));
   geo.setIndex(idx);
   geo.computeVertexNormals();
+
   const mat = new THREE.MeshStandardMaterial({
     map: dirt.map, normalMap: dirt.normal,
     normalScale: new THREE.Vector2(0.42, 0.42),
-    vertexColors: true, roughness: 0.94, metalness: 0.02,
+    roughness: 0.95, metalness: 0.01,
   });
+  // Zwei Boeden in einem Material: Strecke = Lehm, drumherum = Gras. Der Mix
+  // laeuft ueber die Maske, damit die Uebergaenge weich und unregelmaessig sind.
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.grassMap = { value: grass.map };
+    shader.vertexShader = 'attribute float aGrass;\nvarying float vGrass;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGrass = aGrass;');
+    shader.fragmentShader = 'uniform sampler2D grassMap;\nvarying float vGrass;\n' +
+      shader.fragmentShader.replace('#include <map_fragment>', [
+        'vec4 dirtTexel = texture2D( map, vMapUv );',
+        'vec4 grassTexel = texture2D( grassMap, vMapUv * 1.35 );',
+        'diffuseColor *= mix( dirtTexel, grassTexel, vGrass );',
+      ].join('\n'));
+  };
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   scene.add(mesh);
   return mesh;
 }
 
-// Band direkt auf der Strecke (Fahrspur, Rillen, gelbe Randlinien)
+// Band direkt auf der Strecke (Fahrspur, Rillen, Randlinien)
 function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
   const cols = (sub || 4) + 1;
   const list = [];
@@ -387,7 +375,7 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
     }
   }
   // Schrittweiten zwischen den Reihen: an Bruchstellen der Abtastung wuerden
-  // sonst lange Baender quer ueber die Arena gezogen.
+  // sonst lange Baender quer ueber die Strecke gezogen.
   const steps = [];
   for (let k = 0; k < list.length - 1; k++) {
     const a = SAMP[list[k]], b = SAMP[list[k + 1]];
@@ -415,59 +403,6 @@ function buildStripe(offset, halfWidth, yOff, material, sub, from, to) {
   return mesh;
 }
 
-
-// Banden rund um das Untergeschoss + Werbebanden an der Strecke
-function buildBoards(scene) {
-  const texA = sponsorTexture('MXFLOW • REDLINE RACER • MXC', '#132138', '#f2c518');
-  const texB = sponsorTexture('STARK • MOTO EXTREME • FLOW', '#4a1113', '#e0311f');
-  const geo = new THREE.PlaneGeometry(ARENA_X * 2, 2.2);
-  const geoZ = new THREE.PlaneGeometry(ARENA_Z * 2, 2.2);
-  const matA = new THREE.MeshStandardMaterial({ map: texA, roughness: 0.85, side: THREE.DoubleSide });
-  const matB = new THREE.MeshStandardMaterial({ map: texB, roughness: 0.85, side: THREE.DoubleSide });
-  matA.map.repeat.set(8, 1);
-  matB.map.repeat.set(8, 1);
-
-  const walls = [
-    [0, -(ARENA_Z + ARENA_WALL + 0.1), geo],
-    [0, (ARENA_Z + ARENA_WALL + 0.1), geo],
-  ];
-  walls.forEach(([x, z, g], i) => {
-    const mesh = new THREE.Mesh(g, i % 2 ? matB : matA);
-    mesh.position.set(x, 2.2, z);
-    mesh.rotation.y = z > 0 ? Math.PI : 0;
-    scene.add(mesh);
-  });
-  for (const sx of [-1, 1]) {
-    const mesh = new THREE.Mesh(geoZ, sx < 0 ? matA : matB);
-    mesh.position.set(sx * (ARENA_X + ARENA_WALL + 0.1), 2.2, 0);
-    mesh.rotation.y = sx < 0 ? Math.PI / 2 : -Math.PI / 2;
-    scene.add(mesh);
-  }
-
-  // Werbebanden direkt an der Strecke (aussen)
-  const trackMat = new THREE.MeshStandardMaterial({ map: texB, roughness: 0.9, side: THREE.DoubleSide });
-  const count = 34;
-  const boardGeo = new THREE.PlaneGeometry(6.5, 1.15);
-  const inst = new THREE.InstancedMesh(boardGeo, trackMat, count);
-  const m4 = new THREE.Matrix4();
-  const q = new THREE.Quaternion();
-  const v = new THREE.Vector3();
-  const sc = new THREE.Vector3(1, 1, 1);
-  for (let i = 0; i < count; i++) {
-    const s = sampleAt(i / count);
-    const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
-    const side = i % 2 === 0 ? 1 : -1;
-    const lat = side * (TRACK_HALF + 2.6);
-    const x = s.x + nx * lat, z = s.z + nz * lat;
-    v.set(x, groundHeight(x, z) + 0.62, z);
-    q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -s.yaw + (side > 0 ? -Math.PI / 2 : Math.PI / 2));
-    m4.compose(v, q, sc);
-    inst.setMatrixAt(i, m4);
-  }
-  inst.castShadow = false;
-  scene.add(inst);
-}
-
 function buildGate(scene) {
   const tex = bannerTexture('MXFLOW', '#e0311f');
   const s = sampleAt(0.0);
@@ -477,25 +412,25 @@ function buildGate(scene) {
     new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })
   );
   const bx = s.x, bz = s.z;
-  banner.position.set(bx, groundHeight(bx, bz) + 4.0, bz);
+  banner.position.set(bx, groundHeight(bx, bz) + 3.9, bz);
   banner.rotation.y = -s.yaw + Math.PI / 2;
   banner.castShadow = true;
   scene.add(banner);
 
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x2a2f36, roughness: 0.7, metalness: 0.3 });
-  const postGeo = new THREE.CylinderGeometry(0.22, 0.22, 6.4, 10);
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x4a3b2c, roughness: 0.9 });
+  const postGeo = new THREE.CylinderGeometry(0.16, 0.2, 5.6, 8);
   for (const sgn of [-1, 1]) {
     const lat = sgn * (TRACK_HALF + 1.6);
     const px = s.x + nx * lat, pz = s.z + nz * lat;
     const post = new THREE.Mesh(postGeo, postMat);
-    post.position.set(px, groundHeight(px, pz) + 3.1, pz);
+    post.position.set(px, groundHeight(px, pz) + 2.8, pz);
     post.castShadow = true;
     scene.add(post);
   }
   // Startlinie
   const line = new THREE.Mesh(
     new THREE.PlaneGeometry(TRACK_HALF * 2, 1.2),
-    new THREE.MeshStandardMaterial({ color: 0xf4f4f4, roughness: 0.8 })
+    new THREE.MeshStandardMaterial({ color: 0xe4e0d6, roughness: 0.85 })
   );
   line.rotation.x = -Math.PI / 2;
   line.rotation.z = -s.yaw + Math.PI / 2;
@@ -503,61 +438,10 @@ function buildGate(scene) {
   scene.add(line);
 }
 
-function buildFloodlights(scene) {
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c3138, roughness: 0.6, metalness: 0.4 });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: 0xfff6e2, emissive: 0xfff2d8, emissiveIntensity: 2.4, roughness: 0.4,
-  });
-  const poleGeo = new THREE.CylinderGeometry(0.5, 0.7, 30, 8);
-  const headGeo = new THREE.BoxGeometry(9, 1.2, 2.2);
-  const spots = [
-    [-ARENA_X - 8, -ARENA_Z - 8],
-    [ARENA_X + 8, -ARENA_Z - 8],
-    [-ARENA_X - 8, ARENA_Z + 8],
-    [ARENA_X + 8, ARENA_Z + 8],
-  ];
-  const glowMat = new THREE.SpriteMaterial({
-    map: glowTexture(), blending: THREE.AdditiveBlending, transparent: true,
-    depthWrite: false, opacity: 0.5, fog: false,
-  });
-  for (const [x, z] of spots) {
-    const pole = new THREE.Mesh(poleGeo, poleMat);
-    pole.position.set(x, 15, z);
-    scene.add(pole);
-    for (let i = 0; i < 2; i++) {
-      const head = new THREE.Mesh(headGeo, headMat);
-      head.position.set(x, 29 + i * 2.4, z);
-      head.rotation.x = 0.35;
-      scene.add(head);
-    }
-    const halo = new THREE.Sprite(glowMat);
-    halo.position.set(x, 30.4, z);
-    halo.scale.set(10, 6.5, 1);
-    scene.add(halo);
-  }
-}
-
-function buildTunnel(scene) {
-  // Betonroehe in der Mitte, wie im Foto
-  const mat = new THREE.MeshStandardMaterial({ color: 0x8d939a, roughness: 0.95 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x181b1f, roughness: 1 });
-  const box = new THREE.BoxGeometry(10, 3.4, 6);
-  const tunnel = new THREE.Mesh(box, mat);
-  tunnel.position.set(12, 1.7, 12);
-  tunnel.castShadow = true;
-  tunnel.receiveShadow = true;
-  scene.add(tunnel);
-  for (const sz of [-1, 1]) {
-    const hole = new THREE.Mesh(new THREE.PlaneGeometry(7.4, 2.4), dark);
-    hole.position.set(12, 1.3, 12 + sz * 3.02);
-    hole.rotation.y = sz > 0 ? 0 : Math.PI;
-    scene.add(hole);
-  }
-}
-
 export function buildTrack(scene) {
   const dirt = dirtMaps();
-  buildDeck(scene, dirt);
+  const grass = grassMaps();
+  buildDeck(scene, dirt, grass);
 
   // Fahrspur etwas heller und mit feineren Rillen
   const laneMat = new THREE.MeshStandardMaterial({
@@ -580,21 +464,18 @@ export function buildTrack(scene) {
     if (rut) scene.add(rut);
   }
 
-  // gelbe Randlinien wie auf dem Foto
-  const yellowMat = new THREE.MeshStandardMaterial({
-    color: 0xf2c518, roughness: 0.75,
+  // helle Randlinie wie auf einer Naturstrecke abgesteckt
+  const lineMat = new THREE.MeshStandardMaterial({
+    color: 0xe6e2d8, roughness: 0.8,
     polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
   });
   for (const off of [-(TRACK_HALF - 0.55), TRACK_HALF - 0.55]) {
-    const line = buildStripe(off, 0.16, 0.06, yellowMat, 1);
+    const line = buildStripe(off, 0.13, 0.06, lineMat, 1);
     if (line) scene.add(line);
   }
 
-  buildStands(scene, ARENA_X, ARENA_Z, ARENA_WALL);
-  buildBoards(scene);
   buildGate(scene);
-  buildFloodlights(scene);
-  buildTunnel(scene);
+  buildForest(scene, { groundHeight, trackInfo, TRACK_HALF, ARENA_X, ARENA_Z });
 
   // Reifenstapel an den Kurvenausgaengen
   const tyreGeo = new THREE.CylinderGeometry(0.6, 0.6, 0.32, 12);
@@ -620,5 +501,5 @@ export function buildTrack(scene) {
   tyres.receiveShadow = true;
   scene.add(tyres);
 
-  return { dirt };
+  return { dirt, grass };
 }
