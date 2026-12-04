@@ -79,10 +79,11 @@
 <div id="hud">
   <div class="row">
     <div class="panel">
-      <div class="label">Zeit</div>
+      <div class="label">Rundenzeit</div>
       <div class="big" id="time">0,00 s</div>
-      <div class="label" style="margin-top:8px">Bestzeit</div>
+      <div class="label" style="margin-top:8px">Beste Runde</div>
       <div class="big" id="best" style="font-size:17px">&mdash;</div>
+      <div class="label" id="lap" style="margin-top:8px">Runde 1 / 3</div>
     </div>
     <div class="panel" id="speedbox">
       <div class="label">km/h</div>
@@ -109,16 +110,18 @@
 <div class="overlay show" id="start">
   <div class="card">
     <div class="brand">MX<span>Flow</span></div>
-    <p class="sub">Third-Person Motocross. Gas geben, Spr&uuml;nge aufladen, in der Luft drehen &mdash; sauber landen z&auml;hlt und baut Combo auf.</p>
+    <p class="sub">Third-Person Motocross im Stadion. Gas geben, Spr&uuml;nge aufladen, in der Luft drehen &mdash; sauber landen z&auml;hlt und baut Combo auf. Mit <b>Strg</b> lehnst du dich zur&uuml;ck und ziehst das Vorderrad hoch &uuml;ber die Wellen.</p>
     <div class="keys">
       <div><kbd>W</kbd><kbd>&uarr;</kbd> Gas</div>
       <div><kbd>S</kbd><kbd>&darr;</kbd> Bremse</div>
       <div><kbd>A</kbd><kbd>D</kbd> Lenken</div>
       <div><kbd>Leertaste</kbd> halten = Sprung aufladen</div>
+      <div><kbd>Strg</kbd> zur&uuml;cklehnen = Wheelie</div>
+      <div><kbd>Shift</kbd> nach vorn = Vorderrad andr&uuml;cken</div>
       <div>In der Luft: <kbd>W</kbd>/<kbd>S</kbd> neu dr&uuml;cken = Flip</div>
-      <div>In der Luft: <kbd>A</kbd><kbd>D</kbd> 360 / Whip (Kamera bleibt vorne)</div>
+      <div>In der Luft: <kbd>A</kbd><kbd>D</kbd> 360 / Whip</div>
       <div><kbd>R</kbd> Neustart</div>
-      <div>Strecke: ca. 900 m bis ins Ziel</div>
+      <div>Stadion-Arena: 3 Runden</div>
     </div>
     <button id="btnStart">Los geht's</button>
     <p class="hint">Jeder Trick gibt Punkte, saubere Landungen geben Bonus. Bei jedem neuen Trick steigt der Combo-Multiplikator &mdash; ein Sturz setzt ihn zur&uuml;ck. Landest du kopfunter oder zu schief, gibt es einen Sturz.</p>
@@ -129,7 +132,7 @@
   <div class="card" style="text-align:center">
     <div class="brand">MX<span>Flow</span></div>
     <p class="sub" style="margin-bottom:6px">Bike und Fahrer werden geladen&hellip;</p>
-    <p class="hint">Modelle: Meshy AI &mdash; Redline Racer &amp; Red Moto Ranger.</p>
+    <p class="hint">Modelle kommen von Meshy AI (Rider &amp; Redline Racer).</p>
   </div>
 </div>
 
@@ -139,7 +142,7 @@
     <p class="sub" id="finishNote">Durchgefahren.</p>
     <div class="stats">
       <div class="stat"><div class="label">Zeit</div><div class="big" id="finishTime">&mdash;</div></div>
-      <div class="stat"><div class="label">Bestzeit</div><div class="big" id="finishBest">&mdash;</div></div>
+      <div class="stat"><div class="label">Beste Runde</div><div class="big" id="finishBest">&mdash;</div></div>
       <div class="stat"><div class="label">Punkte</div><div class="big accent" id="finishPoints">0</div></div>
     </div>
     <button id="btnAgain">Nochmal</button>
