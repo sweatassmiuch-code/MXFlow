@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 // Gemessene Ankerpunkte am Meshy-Bike (Bike-Raum: x nach vorn, y hoch, z quer)
 const GRIP = { x: 0.192, y: 1.183, z: 0.4246 };
@@ -161,27 +162,115 @@ export function splitWheelStatic(node) {
   return { mesh: rest, radius: R, rigidTris: rigid.length / 3, spinTris: spin.length / 3 };
 }
 
-// Die Reifenflanken des Meshy-Modells sind lueckenhaft: zwischen den Stollen
-// scheint der Hintergrund durch, im Fahrbild sieht das Rad aus wie ein Sieb.
-// Ein schmaler Guertel aus Gummi knapp unter den Stollen schliesst die Luecken,
-// ohne die Stollen oder die Speichen zu verdecken. Er haengt am Radknoten und
-// dreht sich mit.
-function fillTread(node) {
-  const pos = node.geometry && node.geometry.attributes.position;
-  if (!pos) return null;
-  let R = 0;
-  for (let i = 0; i < pos.count; i++) {
-    const r = Math.hypot(pos.getX(i), pos.getY(i));
-    if (r > R) R = r;
+// ---------------------------------------------------------------- Laufrad
+// Das Rad im Meshy-Modell ist unbrauchbar: die Nabe ist ein verdrehtes
+// Chromgebilde, die Reifenwand eine flaechige Scheibe und einzelne Stollen
+// haengen lose im Raum. Deshalb wird nur die Drehachse des Knotens behalten
+// und ein echtes Motocross-Laufrad eingesetzt: Guertelreifen mit versetzten
+// Stollen, schwarze Felge, gekreuzte Speichen, Nabe, Bremsscheibe und hinten
+// ein Kettenrad. Ein Laufrad besteht aus vier Meshes (Gummi, Felge/Nabe,
+// Speichen, Scheibe) - zwei Raeder kosten damit acht Zeichenaufrufe.
+const WHEEL_MAT = {
+  rubber: new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.96, metalness: 0.0 }),
+  rim: new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 0.52, metalness: 0.55 }),
+  alloy: new THREE.MeshStandardMaterial({ color: 0xb8bcc2, roughness: 0.3, metalness: 0.95 }),
+  steel: new THREE.MeshStandardMaterial({ color: 0x5c6167, roughness: 0.44, metalness: 0.75 }),
+};
+
+function cylBetween(a, b, radius, sides) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const len = dir.length();
+  const g = new THREE.CylinderGeometry(radius, radius, len, sides || 5, 1);
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
+  g.applyQuaternion(q);
+  g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+  return g;
+}
+
+export function buildWheel(R, width, opts) {
+  const o = opts || {};
+  const w = width || R * 0.44;
+  const TAU = Math.PI * 2;
+  const rubber = [];
+  const rim = [];
+  const alloy = [];
+  const steel = [];
+
+  // Reifenguertel: Torus in der XY-Ebene, Achse = z
+  const tube = w * 0.44;
+  rubber.push(new THREE.TorusGeometry(R - tube * 0.90, tube, 10, 40));
+
+  // Stollen: zwei versetzte Reihen auf der Laufflaeche
+  const N = 32;
+  for (let i = 0; i < N; i++) {
+    for (const row of [-1, 1]) {
+      const ang = (i / N) * TAU + (row > 0 ? Math.PI / N : 0);
+      const g = new THREE.BoxGeometry(0.052, 0.04, w * 0.3);
+      g.translate(0, R - 0.02, row * w * 0.17);
+      g.rotateZ(ang);
+      rubber.push(g);
+    }
   }
-  if (!(R > 0.05)) return null;
-  const geo = new THREE.TorusGeometry(R * 0.86, R * 0.09, 8, 26);
-  const mat = new THREE.MeshStandardMaterial({ color: 0x111214, roughness: 0.94, metalness: 0.02 });
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.name = node.name + '-carcass';
-  mesh.castShadow = true;
-  node.add(mesh);
-  return mesh;
+
+  // Felge: Band plus zwei Hoerner
+  const rimR = R * 0.60;
+  const rimW = w * 0.6;
+  rim.push(new THREE.CylinderGeometry(rimR, rimR, rimW, 30, 1, true).rotateX(Math.PI / 2));
+  for (const s of [-1, 1]) {
+    rim.push(new THREE.TorusGeometry(rimR, 0.011, 6, 30).translate(0, 0, s * rimW * 0.5));
+  }
+  // Nabe
+  rim.push(new THREE.CylinderGeometry(R * 0.1, R * 0.1, w * 0.66, 12).rotateX(Math.PI / 2));
+
+  // Speichen: 32 Stueck, gekreuzt und abwechselnd links/rechts eingefaedelt
+  for (let i = 0; i < 32; i++) {
+    const a = (i / 32) * TAU;
+    const side = i % 2 ? 1 : -1;
+    const a2 = a + side * 0.30;
+    const from = new THREE.Vector3(Math.cos(a) * R * 0.09, Math.sin(a) * R * 0.09, side * w * 0.17);
+    const to = new THREE.Vector3(Math.cos(a2) * rimR * 0.99, Math.sin(a2) * rimR * 0.99, side * w * 0.1);
+    alloy.push(cylBetween(from, to, 0.0042, 4));
+  }
+
+  // Bremsscheibe: offener Ring mit Stegen, damit man die Speichen dahinter
+  // sieht - eine volle Scheibe wirkt wie ein Radkappenblech.
+  const discOuter = o.sprocket ? 0.31 : 0.40;
+  steel.push(new THREE.RingGeometry(R * (discOuter - 0.09), R * discOuter, 30, 1).translate(0, 0, w * 0.29));
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    steel.push(new THREE.BoxGeometry(R * (discOuter - 0.14), R * 0.028, 0.006)
+      .translate(R * (discOuter - 0.06), 0, 0).rotateZ(a).translate(0, 0, w * 0.29));
+  }
+
+  // Kettenrad hinten
+  if (o.sprocket) {
+    const spR = R * 0.33;
+    steel.push(new THREE.CylinderGeometry(spR, spR, 0.007, 22, 1, true).rotateX(Math.PI / 2).translate(0, 0, -w * 0.3));
+    for (let i = 0; i < 15; i++) {
+      const a = (i / 15) * TAU;
+      steel.push(new THREE.BoxGeometry(0.022, 0.03, 0.007)
+        .translate(spR, 0, 0).rotateZ(a).translate(0, 0, -w * 0.3));
+    }
+  }
+
+  const group = new THREE.Group();
+  const add = (list, mat, shadow) => {
+    if (!list.length) return;
+    const geo = mergeGeometries(list, false);
+    list.forEach((g) => g.dispose());
+    if (!geo) return;
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = !!shadow;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  add(rubber, WHEEL_MAT.rubber, true);
+  add(rim, WHEEL_MAT.rim, true);
+  add(alloy, WHEEL_MAT.alloy, false);
+  add(steel, WHEEL_MAT.steel, false);
+  group.userData.radius = R;
+  return group;
 }
 
 // Das Meshy-Modell bringt nur eine Albedo mit (Rauheit 0.62 / Metall 0.25 fuer
@@ -302,21 +391,29 @@ export function loadBikeModel(bike, parent, url, options) {
     });
 
     const points = defaultPoints();
-    // starre Teile aus den Rad-Knoten loesen, Reifenguertel einsetzen
+    // Starre Teile (Gabelholme, Bremssattel, Kettenfuehrung) aus den Rad-Knoten
+    // loesen und das eigentliche Rad durch ein sauberes Laufrad ersetzen.
     const splitInfo = [];
     for (const node of wheelNodes) {
       node.updateMatrix();
       const split = splitWheelStatic(node);
-      fillTread(node);
+      const R = split ? split.radius : points.wheelRadius;
       if (split) {
         if (node.parent) node.parent.add(split.mesh);
-        if (split.radius > points.wheelRadius * 0.9) points.wheelRadius = split.radius;
-        splitInfo.push({
-          node: node.name,
-          rigidTris: split.rigidTris,
-          radius: +split.radius.toFixed(3),
-        });
+        if (R > points.wheelRadius * 0.9) points.wheelRadius = R;
       }
+      const width = Math.min(0.17, Math.max(0.12, R * 0.44));
+      const wheel = buildWheel(R, width, { sprocket: /rear/i.test(node.name) });
+      node.geometry.dispose();
+      node.geometry = new THREE.BufferGeometry();
+      for (const child of node.children.slice()) child.visible = false;
+      node.add(wheel);
+      splitInfo.push({
+        node: node.name,
+        rigidTris: split ? split.rigidTris : 0,
+        radius: +R.toFixed(3),
+        wheelTris: wheel.children.reduce((a, m) => a + (m.geometry.index ? m.geometry.index.count / 3 : 0), 0),
+      });
     }
     upgradeMaterials(model);
     window.__bikeSplit = {
