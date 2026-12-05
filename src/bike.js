@@ -8,7 +8,6 @@ const PEG = { x: -0.02, y: 0.44, z: 0.2 };
 
 function defaultPoints() {
   return {
-    raw: { grip: GRIP, peg: PEG },
     wheelRadius: 0.36,
     grips: [
       new THREE.Vector3(GRIP.x, GRIP.y, -GRIP.z),
@@ -53,7 +52,6 @@ export function buildBike() {
     // dieses Modell schaut nach +X, das echte wird um 180 Grad gedreht
     wheels: [{ node: rearWheel, dir: -1 }, { node: frontWheel, dir: -1 }],
     points: {
-      raw: { grip: { x: 0.36, y: 1.08, z: 0.33 }, peg: { x: -0.05, y: 0.55, z: 0.16 } },
       wheelRadius: 0.39,
       grips: [
         new THREE.Vector3(0.36, 1.08, -0.33),
@@ -370,7 +368,6 @@ export function loadBikeModel(bike, parent, url, options) {
 
     wrap.updateMatrixWorld(true);
     const peg = estimatePegs(wrap);
-    points.raw = { grip: GRIP, peg };
     points.grips = [
       new THREE.Vector3(GRIP.x, GRIP.y, -GRIP.z),
       new THREE.Vector3(GRIP.x, GRIP.y, GRIP.z),
