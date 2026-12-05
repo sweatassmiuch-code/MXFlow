@@ -6,7 +6,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 const GRIP = { x: 0.192, y: 1.183, z: 0.4246 };
 const PEG = { x: -0.02, y: 0.44, z: 0.2 };
 
-export function defaultPoints() {
+function defaultPoints() {
   return {
     raw: { grip: GRIP, peg: PEG },
     wheelRadius: 0.36,
@@ -90,7 +90,7 @@ function subGeometry(src, tris) {
 // Speichen, Nabe und Bremsscheibe liegen dicht an z = 0, Gabel und Sattel stehen
 // deutlich daneben. Ein Dreieck bleibt starr, sobald eine Ecke auslenkt - sonst
 // zerreisst die Trennkante und es flattern Splitter mit.
-export function splitWheelStatic(node) {
+function splitWheelStatic(node) {
   const geom = node.geometry;
   const pos = geom.attributes.position;
   if (!pos) return null;
@@ -160,7 +160,7 @@ export function splitWheelStatic(node) {
   rest.receiveShadow = true;
   rest.applyMatrix4(node.matrix);
   rest.matrixAutoUpdate = true;
-  return { mesh: rest, radius: R, rigidTris: rigid.length / 3, spinTris: spin.length / 3 };
+  return { mesh: rest, radius: R };
 }
 
 // ---------------------------------------------------------------- Materialien
@@ -227,6 +227,84 @@ function estimatePegs(root) {
   return out;
 }
 
+// ---------------------------------------------------------------- Vorderbau
+// Gabel, Schutzblech, Nummerntafel und Lenker stecken in der Karosserie. Sie
+// muessen mit dem Rad um dieselbe Achse drehen, sonst steht der Lenker bei
+// vollem Einschlag still und das Rad kippt darunter weg. Getrennt wird ueber
+// die Lage im Bike-Raum: alles oberhalb des Lenkers und alles im schmalen
+// Mittelstreifen vor dem Steuerkopf gehoert zum Vorderbau.
+function splitFrontAssembly(body, wrap) {
+  const geom = body.geometry;
+  const index = geom.index ? geom.index.array : null;
+  if (!index) return null;
+
+  const pos = geom.attributes.position;
+  const v = new THREE.Vector3();
+  const triCount = index.length / 3;
+  const front = [];
+  const rest = [];
+  for (let t = 0; t < triCount; t++) {
+    let cx = 0, cy = 0, cz = 0;
+    for (let k = 0; k < 3; k++) {
+      v.fromBufferAttribute(pos, index[t * 3 + k]);
+      body.localToWorld(v);
+      wrap.worldToLocal(v);
+      cx += v.x; cy += v.y; cz += v.z;
+    }
+    cx /= 3; cy /= 3; cz /= 3;
+    const isFront = cy > 1.13 || (cx > 0.33 && cy > 0.60 && Math.abs(cz) < 0.145);
+    (isFront ? front : rest).push(index[t * 3], index[t * 3 + 1], index[t * 3 + 2]);
+  }
+  if (!front.length || !rest.length) return null;
+
+  const frontGeom = subGeometry(geom, front);
+  const mesh = new THREE.Mesh(frontGeom, body.material);
+  mesh.name = body.name + '-steer';
+  mesh.castShadow = body.castShadow;
+  mesh.receiveShadow = body.receiveShadow;
+  mesh.applyMatrix4(body.matrix);
+
+  // Rest der Karosserie bleibt am Rahmen
+  geom.setIndex(new THREE.BufferAttribute(new Uint32Array(rest), 1));
+  geom.computeBoundingSphere();
+  geom.computeBoundingBox();
+  return { mesh, frontTris: front.length / 3 };
+}
+
+// Lenkerbreite und Vorderachse messen. Der Lenker ist die breiteste Stelle
+// oberhalb der Tafel; die Achse laeuft von dort zur Radmitte. Damit liegt der
+// Radmittelpunkt auf der Steuerachse: das Rad dreht an Ort und Stelle, statt
+// seitlich aus der Gabel zu wandern.
+function measureSteering(body, wrap, frontWheel) {
+  const pos = body.geometry.attributes.position;
+  const v = new THREE.Vector3();
+  let maxZ = 0;
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i); body.localToWorld(v); wrap.worldToLocal(v);
+    if (v.y > 1.05 && Math.abs(v.z) > maxZ) maxZ = Math.abs(v.z);
+  }
+  const bar = new THREE.Vector3();
+  if (maxZ > 0.25) {
+    let n = 0;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i); body.localToWorld(v); wrap.worldToLocal(v);
+      if (v.y > 1.05 && Math.abs(v.z) > maxZ - 0.02) { bar.add(v); n++; }
+    }
+    if (n) bar.multiplyScalar(1 / n);
+  }
+  if (bar.lengthSq() < 0.01) bar.set(0.19, 1.18, 0);
+  bar.z = 0;
+
+  const axle = new THREE.Vector3();
+  frontWheel.getWorldPosition(axle);
+  wrap.worldToLocal(axle);
+
+  const axis = bar.clone().sub(axle);
+  if (axis.y < 0.5) axis.set(-0.535, 0.845, 0);
+  axis.normalize();
+  return { bar, axle, axis };
+}
+
 // ---------------------------------------------------------------- echtes Modell
 export function loadBikeModel(bike, parent, url, options) {
   const o = Object.assign({ length: 2.15, rotateY: Math.PI, onLoad: null, onFail: null }, options || {});
@@ -238,6 +316,7 @@ export function loadBikeModel(bike, parent, url, options) {
   loader.load(url, (gltf) => {
     const model = gltf.scene;
     const wheelNodes = [];
+    let body = null;
     model.traverse((n) => {
       if (n.isMesh) {
         n.castShadow = true;
@@ -245,61 +324,32 @@ export function loadBikeModel(bike, parent, url, options) {
         if (n.material) n.material.side = THREE.FrontSide;
       }
       if (n.name === 'wheel-front' || n.name === 'wheel-rear') wheelNodes.push(n);
+      if (n.name === 'body') body = n;
     });
 
     const points = defaultPoints();
     // Die Raeder bleiben die Originalgeometrie des Modells. Nur die starren
     // Anbauteile im selben Knoten (Gabelholm, Bremssattel, Kettenspanner)
     // werden abgetrennt, damit sie beim Rollen nicht mitdrehen.
-    const splitInfo = [];
-    let steerPivot = null;
+    let frontWheel = null;
+    let frontRigid = null;
     for (const node of wheelNodes) {
       node.updateMatrix();
       const isFront = /front/i.test(node.name);
       const split = splitWheelStatic(node);
       const R = split ? split.radius : points.wheelRadius;
       if (split && R > points.wheelRadius * 0.9) points.wheelRadius = R;
-
-      // Vorderrad bekommt einen eigenen Drehpunkt: so lenkt es sichtbar mit,
-      // die Rollachse bleibt dabei unveraendert. Gabel, Bremssattel und
-      // Schutzblech (die starre Flaeche) drehen mit.
-      if (isFront && node.parent) {
-        const wheelPos = node.position.clone();
-        // Drehpunkt ist der Steuerkopf, nicht die Radmitte: der Vorderbau
-        // dreht um die echte, um die Rake-Achse nach hinten geneigte Achse.
-        const axle = wheelPos;
-        const toHead = new THREE.Vector3(-0.42, 1, 0).normalize();
-        const headPos = axle.clone().addScaledVector(toHead, 0.55 * (R / 0.36));
-        steerPivot = new THREE.Group();
-        steerPivot.name = 'wheel-front-steer';
-        steerPivot.position.copy(headPos);
-        node.parent.add(steerPivot);
-        // Rad sitzt um den Versatz zum Steuerkopf versetzt im Pivot.
-        node.position.copy(axle).sub(headPos);
-        steerPivot.add(node);
-        if (split) {
-          // Die starre Flaeche liegt noch im Raum des Elternteils: um den
-          // Versatz des Drehpunkts zurueck, dann sitzt sie im Pivot.
-          split.mesh.geometry.translate(-headPos.x, -headPos.y, -headPos.z);
-          steerPivot.add(split.mesh);
-        }
-        steerPivot.userData.axis = toHead.normalize();
-      } else if (split && node.parent) {
-        node.parent.add(split.mesh);
+      if (split) {
+        // Der starre Rest muss im selben Elternknoten haengen wie das Rad,
+        // sonst fehlt ihm beim spaeteren attach() die Modell-Transformation.
+        if (node.parent) node.parent.add(split.mesh);
       }
-      splitInfo.push({
-        node: node.name,
-        rigidTris: split ? split.rigidTris : 0,
-        radius: +R.toFixed(3),
-        wheelTris: node.geometry.index ? node.geometry.index.count / 3 : 0,
-      });
+      if (isFront) {
+        frontWheel = node;
+        frontRigid = split ? split.mesh : null;
+      }
     }
     cleanMaterials(model);
-    window.__bikeSplit = {
-      splitInfo,
-      pegs: points.pegs.map((p) => [+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2)]),
-      radius: +points.wheelRadius.toFixed(3),
-    };
 
     const wrap = new THREE.Group();
     wrap.add(model);
@@ -331,17 +381,49 @@ export function loadBikeModel(bike, parent, url, options) {
     ];
 
     parent.add(wrap);
+    wrap.updateMatrixWorld(true);
+
+    // ---------------------------------------------------------- Lenkung
+    // Ein Drehpunkt fuer die ganze Vorderbaugruppe. Die Achse kommt aus der
+    // Geometrie (Lenker -> Vorderachse); der Drehpunkt liegt auf dieser Achse
+    // am Lenker. Damit drehen Lenker, Gabel, Schutzblech, Tafel und Rad
+    // gemeinsam, und der Radmittelpunkt bleibt an seinem Platz.
+    let steer = null;
+    let steerAxis = null;
+    if (frontWheel) {
+      const m = measureSteering(body, wrap, frontWheel);
+      steer = new THREE.Group();
+      steer.name = 'wheel-front-steer';
+      steer.position.copy(m.bar);
+      steer.userData.axis = m.axis.clone();
+      wrap.add(steer);
+      wrap.updateMatrixWorld(true);
+
+      steer.attach(frontWheel);
+      if (frontRigid) steer.attach(frontRigid);
+
+      if (body) {
+        const parts = splitFrontAssembly(body, wrap);
+        if (parts) {
+          body.parent.add(parts.mesh);
+          body.parent.updateMatrixWorld(true);
+          steer.attach(parts.mesh);
+        }
+      }
+      steer.updateMatrixWorld(true);
+      steerAxis = m.axis.clone();
+    }
+
     if (bike) {
       if (bike.root && bike.root.parent === parent) parent.remove(bike.root);
       bike.wheels = wheelNodes.map((n) => ({ node: n, dir: 1 }));
-      bike.steer = steerPivot;
-      bike.steerAxis = steerPivot ? steerPivot.userData.axis.clone() : new THREE.Vector3(0, 1, 0);
+      bike.steer = steer;
+      bike.steerAxis = steerAxis;
       bike.points = points;
     }
     if (o.onLoad) o.onLoad(points);
   }, undefined, (err) => {
     console.warn('[MXFlow] Bike-Modell nicht geladen', err);
-    window.__bikeError = String((err && err.message) || err);
     if (o.onFail) o.onFail(bike && bike.points ? bike.points : defaultPoints());
   });
 }
