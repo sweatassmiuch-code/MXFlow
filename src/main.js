@@ -1,14 +1,13 @@
 import * as THREE from 'three';
 import { TRACK_HALF, ARENA_X, ARENA_Z, groundHeight, buildTrack, trackInfo, sampleAt, insideLoop, surfaceAt, LOOP_LENGTH } from './track.js';
 import { buildProps } from './props.js';
-import { buildBike, loadBikeModel, spinWheels, defaultPoints } from './bike.js';
+import { buildBike, loadBikeModel, spinWheels } from './bike.js';
 import { buildRider, loadRiderModel } from './rider.js';
 import { createSim, SIM_STEP, SPEC } from './physics.js';
 import { setupSky, setupLighting, buildEnvironment, SUN_DIR } from './look.js';
 
 // ---------------------------------------------------------------- Tuning
 const LAPS = 3;
-const TAU = Math.PI * 2;
 
 const BIKE_URL = 'https://mxflow-models-0uqyqm-preview.freebuff.site/bike-v3.glb';
 const RIDER_URL = 'https://mxflow-models-0uqyqm-preview.freebuff.site/rider.glb';
@@ -81,6 +80,7 @@ spinGroup.add(fallbackRider.root);
 let bikeLoaded = false;
 let riderLoaded = false;
 let riderHolder = null;
+let riderRig = null;
 let wheelRadius = 0.36;
 function modelReady() {
   if (ui.load && bikeLoaded && riderLoaded) ui.load.classList.remove('show');
@@ -99,7 +99,13 @@ function loadBikeAssets() {
       loadRiderModel(fallbackRider, RIDER_URL, {
         height: 1.80,
         points,
-        onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
+        steer: bike.steer,
+        onLoad: (holder) => {
+          riderHolder = holder;
+          riderRig = holder.userData.armRig || null;
+          riderLoaded = true;
+          modelReady();
+        },
         onFail: () => { riderLoaded = true; modelReady(); },
       });
     },
@@ -293,7 +299,6 @@ const sim = createSim({
   onCrash: (reason) => crash(reason),
   onRespawn: () => { pitchVis = 0; },
   onLap: () => { if (started && !finished) completeLap(); },
-  onTakeoff: () => { lastPitch = sim.state.pitch; },
   onLand: (ev) => {
     let gained = 0;
     const names = [];
@@ -314,7 +319,6 @@ const sim = createSim({
   onStoppie: (t) => award(Math.round(120 + t * 170), ['STOPPIE']),
 });
 const state = sim.state;
-let lastPitch = 0;
 
 function reset() {
   started = false; finished = false;
@@ -356,7 +360,6 @@ const _upAxis = new THREE.Vector3(0, 1, 0);
 function updateBikeVisual(dt) {
   bikeRoot.position.copy(state.pos);
 
-  if (!state.grounded) lastPitch = state.pitch;
   const targetPitch = state.pitch;
   const k = 1 - Math.exp(-(state.grounded ? 14 : 45) * dt);
   pitchVis += (targetPitch - pitchVis) * k;
@@ -390,12 +393,12 @@ function updateBikeVisual(dt) {
   spinGroup.rotation.x = -Math.max(0, state.suspF) * 0.3;
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
-  // Lenkoptik: gedreht wird um die Steuerkopfachse, nicht um die Radmitte.
-  // Der sichtbare Einschlag bleibt bei 15 Grad - Gabelholme und Lenker stecken
-  // im statischen Modell und wuerden bei 35 Grad nicht mitdrehen.
+  // Lenkoptik: die komplette Vorderbaugruppe dreht um die echte Steuerachse.
+  // Der Einschlag geht jetzt bis zum physikalischen Lock; Gabel, Lenker und
+  // Fahrerhaende ziehen mit.
+  const steerVis = state.steerAngle || 0;
   if (bike.steer) {
-    const a = Math.max(-0.26, Math.min(0.26, state.steerAngle || 0));
-    _steerQ.setFromAxisAngle(bike.steerAxis || _upAxis, -a);
+    _steerQ.setFromAxisAngle(bike.steerAxis || _upAxis, -steerVis);
     bike.steer.quaternion.copy(_steerQ);
   }
 
@@ -406,6 +409,7 @@ function updateBikeVisual(dt) {
     riderHolder.position.x = state.weight * 0.075;
     riderHolder.position.y = -Math.min(0.07, (state.suspF + state.suspR) * 0.14);
     riderHolder.rotation.z = -state.weight * 0.05;
+    if (riderRig) riderRig.update();
   }
 
   if (state.grounded && Math.abs(state.speed) > 2.5) {
@@ -493,7 +497,7 @@ function updateHud(dt) {
   ui.points.textContent = String(points);
   ui.crashes.textContent = String(crashes);
   const b = bestTime();
-  ui.best.textContent = b === null ? '\u2014' : fmt(b);
+  ui.best.textContent = b === null ? '—' : fmt(b);
   if (ui.lap) ui.lap.textContent = 'Runde ' + Math.min(lap, LAPS) + ' / ' + LAPS;
 
   if (!state.grounded && state.airT > 0.12) {
