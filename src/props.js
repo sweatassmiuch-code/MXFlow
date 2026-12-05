@@ -116,6 +116,7 @@ export function buildProps(scene, api) {
   const mast = (r1, r2, h, seg) => new THREE.CylinderGeometry(r1, r2, h, seg || 8).translate(0, h / 2, 0);
 
   // ------------------------------------------------------------ Startanlage
+  // Tuerme, Querbalken mit Werbeflaeche und die Lichtanlage (fuenf rote Lampen).
   const gate = sampleAt(0);
   const gb = basis(gate.yaw);
   const gNorm = { x: Math.sin(gb), z: Math.cos(gb) };
@@ -145,6 +146,7 @@ export function buildProps(scene, api) {
     const p = side(fin, sgn * finLat);
     add(steel, mast(0.12, 0.16, 5.0, 7), p.x, groundHeight(p.x, p.z) - 0.1, p.z, 0);
   }
+  // Das karierte Zielbanner haengt als eigene Flaeche zwischen den Pfosten.
 
   // ------------------------------------------------------------ Werbeboegen
   const arches = [
@@ -303,9 +305,9 @@ export function buildProps(scene, api) {
   headMesh.instanceMatrix.needsUpdate = true;
   if (bodyMesh.instanceColor) bodyMesh.instanceColor.needsUpdate = true;
   if (headMesh.instanceColor) headMesh.instanceColor.needsUpdate = true;
-  bodyMesh.castShadow = true;
+  bodyMesh.castShadow = false;
   bodyMesh.receiveShadow = true;
-  headMesh.castShadow = true;
+  headMesh.castShadow = false;
   scene.add(bodyMesh);
   scene.add(headMesh);
 
@@ -345,12 +347,12 @@ export function buildProps(scene, api) {
   if (boards.length) {
     const boardMat = new THREE.MeshStandardMaterial({ map: chevTex, side: THREE.DoubleSide, roughness: 0.8 });
     const boardMesh = new THREE.Mesh(mergeGeometries(boards), boardMat);
-    boardMesh.castShadow = true;
+    boardMesh.castShadow = false; // Bannerflaechen wuerden einen harten Schattenfleck auf die Strecke legen
     scene.add(boardMesh);
   }
 
   const steelMesh = new THREE.Mesh(mergeGeometries(steel), steelMat);
-  steelMesh.castShadow = true;
+  steelMesh.castShadow = false; // grosse Sammel-Meshes werfen sonst harte Schattenflecken
   steelMesh.receiveShadow = true;
   scene.add(steelMesh);
 
