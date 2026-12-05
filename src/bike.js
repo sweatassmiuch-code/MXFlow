@@ -22,6 +22,8 @@ export function defaultPoints() {
 }
 
 // ---------------------------------------------------------------- Ersatz-Bike
+// Nur noch ein Platzhalter fuer Ankerpunkte und Rollachsen. Er bleibt im Spiel
+// unsichtbar: lieber ein fehlendes Modell als die alten Fake-Reifen.
 export function buildBike() {
   const root = new THREE.Group();
   const dark = new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.7, metalness: 0.2 });
@@ -161,14 +163,7 @@ export function splitWheelStatic(node) {
   return { mesh: rest, radius: R, rigidTris: rigid.length / 3, spinTris: spin.length / 3 };
 }
 
-// ---------------------------------------------------------------- Laufrad
-// Das Rad im Meshy-Modell ist unbrauchbar: die Nabe ist ein verdrehtes
-// Chromgebilde, die Reifenwand eine flaechige Scheibe und einzelne Stollen
-// haengen lose im Raum. Deshalb wird nur die Drehachse des Knotens behalten
-// und ein echtes Motocross-Laufrad eingesetzt: Guertelreifen mit versetzten
-// Stollen, schwarze Felge, gekreuzte Speichen, Nabe, Bremsscheibe und hinten
-// ein Kettenrad. Ein Laufrad besteht aus drei Meshes (Gummi, Felge/Nabe,
-// Speichen/Scheibe), also sechs Zeichenaufrufe fuer beide Raeder.
+// ---------------------------------------------------------------- Materialien
 // Das Modell bringt eine gemalte Albedo mit. Klarlack und Physik-Material
 // lassen es wie Plastik aussehen; hier bleibt eine matte Standardflaeche mit
 // der Originaltextur - so wie das Modell geliefert wurde.
@@ -260,21 +255,31 @@ export function loadBikeModel(bike, parent, url, options) {
     let steerPivot = null;
     for (const node of wheelNodes) {
       node.updateMatrix();
+      const isFront = /front/i.test(node.name);
       const split = splitWheelStatic(node);
       const R = split ? split.radius : points.wheelRadius;
-      if (split) {
-        if (node.parent) node.parent.add(split.mesh);
-        if (R > points.wheelRadius * 0.9) points.wheelRadius = R;
-      }
+      if (split && R > points.wheelRadius * 0.9) points.wheelRadius = R;
+
       // Vorderrad bekommt einen eigenen Drehpunkt: so lenkt es sichtbar mit,
-      // die Rollachse bleibt dabei unveraendert.
-      if (/front/i.test(node.name) && node.parent) {
+      // die Rollachse bleibt dabei unveraendert. Gabel, Bremssattel und
+      // Schutzblech (die starre Flaeche) drehen mit - sonst steht der Reifen
+      // sichtbar schief in einer geraden Gabel.
+      if (isFront && node.parent) {
+        const wheelPos = node.position.clone();
         steerPivot = new THREE.Group();
         steerPivot.name = 'wheel-front-steer';
-        steerPivot.position.copy(node.position);
+        steerPivot.position.copy(wheelPos);
         node.parent.add(steerPivot);
         node.position.set(0, 0, 0);
         steerPivot.add(node);
+        if (split) {
+          // Die starre Flaeche liegt noch im Raum des Elternteils: um den
+          // Versatz des Drehpunkts zurueck, dann sitzt sie im Pivot.
+          split.mesh.geometry.translate(-wheelPos.x, -wheelPos.y, -wheelPos.z);
+          steerPivot.add(split.mesh);
+        }
+      } else if (split && node.parent) {
+        node.parent.add(split.mesh);
       }
       splitInfo.push({
         node: node.name,
