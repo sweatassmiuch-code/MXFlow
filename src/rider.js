@@ -4,13 +4,19 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { poseRider } from './pose.js';
 
+// Marker im GLB: die Sitzpose steckt schon in der Geometrie und ist im
+// Bike-Raum (Sitz, Griffe, Rasten) ausgerichtet. Dann wird nichts verbogen -
+// der Fahrer sitzt genau so, wie das Modell geliefert wurde.
+const PREPOSED = 'rider-posed';
+const POSED_FILE = 'rider-v2.glb';
+
 // ---------------------------------------------------------------- Ersatz-Fahrer
 export function buildRider() {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
-  const red = new THREE.MeshStandardMaterial({ color: 0xd22a1e, roughness: 0.5 });
-  const black = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.75 });
+  const red = new THREE.MeshStandardMaterial({ color: 0xd22a1e, roughness: 0.62 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.78 });
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 0.3, 4, 8), red);
   torso.position.set(-0.16, 1.2, 0);
   torso.rotation.z = -0.32;
@@ -29,11 +35,11 @@ export function buildRider() {
 }
 
 // ---------------------------------------------------------------- Haende
-// Das T-Pose-Modell bringt nur geschlossene Faeustlinge mit. Hier kommen
-// echte Finger dazu, die sich um den Lenker legen: vier gekruemmte Finger auf
-// der Oberseite, ein Daumen von unten. Sie sitzen genau auf den gemessenen
-// Griffpunkten des Bikes und decken die Faustlinge ab.
-const GLOVE_MAT = new THREE.MeshStandardMaterial({ color: 0x1b1c20, roughness: 0.62, metalness: 0.04 });
+// Das Modell bringt geschlossene Faustlinge mit. Hier kommen echte Finger
+// dazu, die sich um den Lenker legen: vier gekruemmte Finger auf der
+// Oberseite, ein Daumen von unten. Sie sitzen auf den gemessenen Griffpunkten
+// des Bikes und decken die Faustlinge ab.
+const GLOVE_MAT = new THREE.MeshStandardMaterial({ color: 0x1b1c20, roughness: 0.72, metalness: 0.0 });
 
 function curlRing(radius, tube, arc, start, z) {
   const g = new THREE.TorusGeometry(radius, tube, 6, 12, arc);
@@ -74,16 +80,48 @@ export function addGloves(holder, grips) {
       parts.push(geo);
     }
   }
+  // Alle Fingerteile in eine Flaeche: ein Zeichenaufruf fuer beide Haende.
   const merged = mergeGeometries(parts, false);
-  parts.forEach((g) => g.dispose());
-  if (!merged) return null;
-  merged.computeVertexNormals();
-  const mesh = new THREE.Mesh(merged, GLOVE_MAT);
-  mesh.name = 'gloves';
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  holder.add(mesh);
-  return mesh;
+  const group = new THREE.Group();
+  group.name = 'gloves';
+  if (merged) {
+    parts.forEach((g) => g.dispose());
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, GLOVE_MAT);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  } else {
+    for (const g of parts) {
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, GLOVE_MAT);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+  }
+  holder.add(group);
+  return group;
+}
+
+// ---------------------------------------------------------------- Materialien
+// Kein Klarlack, kein Glanz: dieselbe matte Flaeche wie im Originalmodell.
+function cleanRiderMaterials(root) {
+  root.traverse((n) => {
+    if (!n.isMesh || !n.material) return;
+    const old = n.material;
+    const mat = new THREE.MeshStandardMaterial({
+      map: old.map || null,
+      normalMap: old.normalMap || null,
+      color: old.color ? old.color.clone() : new THREE.Color(0xffffff),
+      roughness: old.roughnessMap ? 1 : 0.66,
+      metalness: old.metalnessMap ? 1 : 0.0,
+      envMapIntensity: 0.4,
+      side: THREE.FrontSide,
+    });
+    n.material = mat;
+    if (old.dispose) old.dispose();
+  });
 }
 
 // ---------------------------------------------------------------- echtes Modell
@@ -94,22 +132,36 @@ export function loadRiderModel(fallbackRig, url, options) {
   draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/libs/draco/');
   loader.setDRACOLoader(draco);
 
-  loader.load(url, (gltf) => {
+  // Der Asset-Host cached immutable: der geriggte Fahrer liegt unter eigenem Namen.
+  const src = /rider\.glb$/.test(url) ? url.replace(/rider\.glb$/, POSED_FILE) : url;
+
+  loader.load(src, (gltf) => {
     const pts = o.points || {};
-    // T-Pose wird zur Sitzhaltung gebogen: Becken auf den Sitz, Haende auf die
-    // Griffe, Fuesse auf die Rasten.
-    const posed = poseRider(gltf.scene, {
-      height: o.height,
-      yaw: Math.PI / 2,                 // Blickrichtung +X (Fahrtrichtung)
-      seat: new THREE.Vector3(-0.205, 0.945, 0),
-      grips: pts.grips || [],
-      pegs: pts.pegs || [],
-      weightFeet: 2.2,
-    });
+    const prePosed = !!gltf.scene.getObjectByName(PREPOSED);
+    let posed;
+
+    if (prePosed) {
+      // Originalmodell: fertige Sitzpose, exakt im Bike-Raum ausgerichtet.
+      posed = gltf.scene;
+      posed.userData.pose = null;
+    } else {
+      posed = poseRider(gltf.scene, {
+        height: o.height,
+        yaw: Math.PI / 2,                 // Blickrichtung +X (Fahrtrichtung)
+        seat: new THREE.Vector3(-0.205, 0.945, 0),
+        grips: pts.grips || [],
+        pegs: pts.pegs || [],
+        weightFeet: 2.2,
+      });
+    }
+
+    cleanRiderMaterials(posed);
 
     const holder = new THREE.Group();
     holder.name = 'rider';
     holder.add(posed);
+    // Finger legen sich um den Lenker - unabhaengig davon, ob die Pose
+    // gebacken ist oder per IK gebogen wurde.
     addGloves(holder, pts.grips);
 
     if (fallbackRig && fallbackRig.root && fallbackRig.root.parent) {
@@ -125,19 +177,7 @@ export function loadRiderModel(fallbackRig, url, options) {
     });
 
     const pose = posed.userData.pose;
-    if (pose) {
-      console.log('[MXFlow] Fahrer-Pose', {
-        lean: +pose.lean.toFixed(1),
-        shoulder: +pose.arms[0].a1.toFixed(1),
-        armFwd: +pose.arms[0].a2.toFixed(1),
-        elbow: +pose.arms[0].a3.toFixed(1),
-        hip: +pose.legs[0].hip.toFixed(1),
-        knee: +pose.legs[0].knee.toFixed(1),
-        handErr: Math.sqrt(pose.arms[0].err).toFixed(3),
-        footErr: Math.sqrt(pose.legs[0].err).toFixed(3),
-      });
-    }
-
+    if (prePosed) console.log('[MXFlow] Fahrer: Originalpose', src);
     if (o.onLoad) o.onLoad(holder, pose);
   }, undefined, (err) => {
     console.warn('[MXFlow] Fahrer-Modell nicht geladen', err);
