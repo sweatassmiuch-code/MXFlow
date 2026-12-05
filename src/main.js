@@ -35,7 +35,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.1;
+renderer.toneMappingExposure = 1.02;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
@@ -384,7 +384,9 @@ function updateBikeVisual(dt) {
   spinGroup.rotation.x = -Math.max(0, state.suspF) * 0.3;
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
-  if (bike.steer) bike.steer.rotation.y = -state.steer * 0.16;
+  // Vorderrad lenkt sichtbar mit: das Modell steht um 180 Grad gedreht im
+  // Bike-Raum, deshalb negativ.
+  if (bike.steer) bike.steer.rotation.y = -(state.steerAngle || 0);
 
   // Der Fahrer lebt mit: Gewichtsverlagerung schiebt ihn nach vorn/hinten, die
   // Federung nimmt ihn beim Einfedern mit. Ohne das klebte er wie eine Figur
@@ -600,6 +602,7 @@ window.__info = {
       speed: state.speed, kmh: Math.round(Math.abs(state.speed) * 3.6),
       grounded: state.grounded, gear: state.gear, rpm: Math.round(state.rpm),
       lean: +state.lean.toFixed(2), pitch: +state.pitch.toFixed(2), roll: +state.roll.toFixed(2),
+      steer: +((state.steerAngle || 0) * 57.2958).toFixed(1),
       suspF: +state.suspF.toFixed(3), suspR: +state.suspR.toFixed(3),
     };
   },
