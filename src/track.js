@@ -343,33 +343,6 @@ export function groundHeight(x, z) {
 }
 
 // ------------------------------------------------------------------ Texturen
-function canvas(w, h) {
-  const c = document.createElement('canvas');
-  c.width = w; c.height = h;
-  return c;
-}
-
-function bannerTexture(text, bg) {
-  const c = canvas(1024, 256);
-  const g = c.getContext('2d');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 1024, 256);
-  g.fillStyle = 'rgba(255,255,255,0.12)';
-  for (let i = -256; i < 1024; i += 64) {
-    g.beginPath();
-    g.moveTo(i, 0); g.lineTo(i + 30, 0); g.lineTo(i + 30 - 256, 256); g.lineTo(i - 256, 256);
-    g.closePath(); g.fill();
-  }
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 132px ui-sans-serif, system-ui, sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(text, 512, 136);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
 // ------------------------------------------------------------------ Aufbau
 function buildDeck(scene, dirt, grass) {
   const X0 = -ARENA_X, X1 = ARENA_X, Z0 = -ARENA_Z, Z1 = ARENA_Z;
@@ -379,7 +352,9 @@ function buildDeck(scene, dirt, grass) {
   const positions = new Float32Array(nx * nz * 3);
   const uvs = new Float32Array(nx * nz * 2);
   const mask = new Float32Array(nx * nz);
-  let p = 0, u = 0, m = 0;
+  const wear = new Float32Array(nx * nz);
+  const sand = new Float32Array(nx * nz);
+  let p = 0, u = 0, m = 0, w = 0, sa = 0;
   for (let ix = 0; ix < nx; ix++) {
     const x = X0 + ix * D;
     for (let iz = 0; iz < nz; iz++) {
@@ -387,11 +362,19 @@ function buildDeck(scene, dirt, grass) {
       positions[p++] = x;
       positions[p++] = groundHeight(x, z);
       positions[p++] = z;
-      uvs[u++] = x / 4.2;
-      uvs[u++] = z / 4.2;
-      // 0 auf dem Boden der Strecke, 1 im Wald
+      // Weltkoordinaten: 3.7 m pro Kachel. Im Shader kommt eine zweite,
+      // 12.8 m grosse Kachel dazu, damit sich das Muster nicht wiederholt.
+      uvs[u++] = x / 3.7;
+      uvs[u++] = z / 3.7;
       const t = trackInfo(x, z);
-      mask[m++] = smoothstep((t.dist - TRACK_HALF + 0.9) / 2.6);
+      // 0 auf dem Boden der Strecke, 1 im Wald. Der Rand ist breit und
+      // unregelmaessig, damit keine saubere Kontur entsteht.
+      mask[m++] = smoothstep((t.dist - TRACK_HALF + 1.4) / 3.2);
+      // ausgefahrene Spur: in der Mitte fester, zum Rand hin locker
+      wear[w++] = 1 - smoothstep((t.dist - (TRACK_HALF - 3.4)) / 3.4);
+      // Sandpassage heller und weicher
+      sand[sa++] = t.dist < TRACK_HALF + 2.2 && surfaceAt(t.s) === 'sand'
+        ? 1 - smoothstep((t.dist - TRACK_HALF) / 2.2) : 0;
     }
   }
   const idx = [];
@@ -405,28 +388,61 @@ function buildDeck(scene, dirt, grass) {
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('aGrass', new THREE.BufferAttribute(mask, 1));
+  geo.setAttribute('aWear', new THREE.BufferAttribute(wear, 1));
+  geo.setAttribute('aSand', new THREE.BufferAttribute(sand, 1));
   geo.setIndex(idx);
   geo.computeVertexNormals();
+  // Steilheit je Ecke: Bermen und Grabenkanten liegen im Schatten und tragen
+  // kaum Gras. Ohne das leuchtete die Bermwand wie eine Betonmauer.
+  const nrm = geo.attributes.normal.array;
+  const steep = new Float32Array(nx * nz);
+  for (let i = 0; i < nx * nz; i++) steep[i] = Math.min(1, Math.max(0, 1 - nrm[i * 3 + 1]));
+  geo.setAttribute('aSlope', new THREE.BufferAttribute(steep, 1));
 
   const mat = new THREE.MeshStandardMaterial({
-    map: dirt.map, normalMap: dirt.normal,
-    normalScale: new THREE.Vector2(0.42, 0.42),
-    roughness: 0.95, metalness: 0.01,
+    map: dirt.map, normalMap: dirt.normal, roughnessMap: dirt.rough,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    color: 0xe9dcc8,
+    roughness: 1, metalness: 0,
   });
-  // Zwei Boeden in einem Material: Strecke = Lehm, drumherum = Gras. Der Mix
-  // laeuft ueber die Maske, damit die Uebergaenge weich und unregelmaessig sind.
+  // Zwei Boeden in einem Material: Strecke = Lehm, drumherum = Gras. Jede
+  // Textur wird in zwei Groessen abgetastet und ueber eine dritte, sehr grosse
+  // Abtastung eingefaerbt - ohne das war die 4-m-Kachel als Raster zu sehen.
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.grassMap = { value: grass.map };
-    shader.vertexShader = 'attribute float aGrass;\nvarying float vGrass;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vGrass = aGrass;');
-    shader.fragmentShader = 'uniform sampler2D grassMap;\nvarying float vGrass;\n' +
+    shader.vertexShader = 'attribute float aGrass;\nattribute float aWear;\nattribute float aSand;\nattribute float aSlope;\n' +
+      'varying float vGrass;\nvarying float vWear;\nvarying float vSand;\nvarying float vSlope;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>',
+        '#include <begin_vertex>\n  vGrass = aGrass; vWear = aWear; vSand = aSand; vSlope = aSlope;');
+    shader.fragmentShader = 'uniform sampler2D grassMap;\n' +
+      'varying float vGrass;\nvarying float vWear;\nvarying float vSand;\nvarying float vSlope;\n' +
       shader.fragmentShader.replace('#include <map_fragment>', [
-        'vec4 dirtTexel = texture2D( map, vMapUv );',
-        'vec4 grassTexel = texture2D( grassMap, vMapUv * 1.35 );',
-        'diffuseColor *= mix( dirtTexel, grassTexel, vGrass );',
+        'vec2 uvA = vMapUv;',
+        'vec2 uvB = vMapUv * 0.288;',
+        'vec4 dirtA = texture2D( map, uvA );',
+        'vec4 dirtB = texture2D( map, uvB );',
+        'vec4 grassA = texture2D( grassMap, uvA * 1.08 );',
+        'vec4 grassB = texture2D( grassMap, uvB * 1.08 );',
+        // grosse Flecken: bei 67 m Abtastung nur noch Farbe, kein Muster
+        'float macro = texture2D( map, vMapUv * 0.055 ).g;',
+        'float macro2 = texture2D( map, vMapUv * 0.021 + 0.37 ).r;',
+        'vec4 dirt = mix( dirtA, dirtB, 0.46 ) * ( 0.60 + macro * 0.70 );',
+        'vec4 turf = mix( grassA, grassB, 0.40 ) * ( 0.68 + macro2 * 0.60 );',
+        'float edge = clamp( vGrass + ( macro - 0.5 ) * 0.44, 0.0, 1.0 );',
+        'edge = smoothstep( 0.18, 0.82, edge );',
+        'edge *= 1.0 - smoothstep( 0.22, 0.62, vSlope ) * 0.85;',
+        'vec3 ground = mix( dirt.rgb, turf.rgb, edge );',
+        // ausgefahrene Spur etwas dunkler und fester
+        'ground *= 1.0 - vWear * 0.07;',
+        // steile Bermen liegen im eigenen Schatten und sind lockerer
+        'ground *= 1.0 - pow( clamp( vSlope, 0.0, 1.0 ), 1.15 ) * 0.42;',
+        // Sandpassage: heller, gelblicher, feiner
+        'ground = mix( ground, ground * vec3( 1.62, 1.46, 1.10 ) + vec3( 0.08 ), vSand * 0.95 );',
+        'diffuseColor.rgb *= ground;',
       ].join('\n'));
   };
   const mesh = new THREE.Mesh(geo, mat);
+  mesh.name = 'ground';
   mesh.receiveShadow = true;
   scene.add(mesh);
   return mesh;
@@ -484,36 +500,17 @@ function buildStripe(offset, halfWidth, yOff, material, sub) {
 }
 
 function buildGate(scene) {
-  const tex = bannerTexture('MXFLOW', '#e0311f');
+  // Startlinie auf der Bahn. Die Startanlage mit Toren und Lichtanlage baut
+  // props.js - hier bleibt nur die weisse Linie, sonst haengen zwei Banner
+  // uebereinander und das untere steht rueckwaerts im Weg.
   const s = sampleAt(0.0);
-  const nx = -Math.sin(s.yaw), nz = Math.cos(s.yaw);
-  const banner = new THREE.Mesh(
-    new THREE.PlaneGeometry(TRACK_HALF * 2 + 3, 1.5),
-    new THREE.MeshStandardMaterial({ map: tex, side: THREE.DoubleSide, roughness: 0.8 })
-  );
-  const bx = s.x, bz = s.z;
-  banner.position.set(bx, groundHeight(bx, bz) + 3.9, bz);
-  banner.rotation.y = -s.yaw + Math.PI / 2;
-  banner.castShadow = true;
-  scene.add(banner);
-
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x4a3b2c, roughness: 0.9 });
-  const postGeo = new THREE.CylinderGeometry(0.16, 0.2, 5.6, 8);
-  for (const sgn of [-1, 1]) {
-    const lat = sgn * (TRACK_HALF + 1.6);
-    const px = s.x + nx * lat, pz = s.z + nz * lat;
-    const post = new THREE.Mesh(postGeo, postMat);
-    post.position.set(px, groundHeight(px, pz) + 2.8, pz);
-    post.castShadow = true;
-    scene.add(post);
-  }
   const line = new THREE.Mesh(
     new THREE.PlaneGeometry(TRACK_HALF * 2, 1.2),
     new THREE.MeshStandardMaterial({ color: 0xe4e0d6, roughness: 0.85 })
   );
   line.rotation.x = -Math.PI / 2;
   line.rotation.z = -s.yaw + Math.PI / 2;
-  line.position.set(bx, groundHeight(bx, bz) + 0.04, bz);
+  line.position.set(s.x, groundHeight(s.x, s.z) + 0.045, s.z);
   scene.add(line);
 }
 
@@ -573,7 +570,7 @@ function buildRoadside(scene) {
     postMesh.setColorAt(i, cyc.setHex(p.c));
   });
   postMesh.instanceColor.needsUpdate = true;
-  postMesh.castShadow = true;
+  postMesh.castShadow = false;
   scene.add(postMesh);
 
   // Reifenstapel und Strohballen an den Kurvenausgaengen
@@ -603,7 +600,7 @@ function buildRoadside(scene) {
     tyreMesh.setMatrixAt(i, m4);
   });
   tyreMesh.count = tyres.length;
-  tyreMesh.castShadow = true;
+  tyreMesh.castShadow = false;
   tyreMesh.receiveShadow = true;
   scene.add(tyreMesh);
 
@@ -617,8 +614,95 @@ function buildRoadside(scene) {
     baleMesh.setMatrixAt(i, m4);
   });
   baleMesh.count = bales.length;
-  baleMesh.castShadow = true;
+  baleMesh.castShadow = false;
   scene.add(baleMesh);
+}
+
+// ---------------------------------------------------- Kiesel und Feldsteine
+// Lose Steine am Streckenrand: in der Kurve fliegen sie raus, auf der Geraden
+// bleiben sie liegen. Zwei InstancedMesh (klein/gross) genuegen fuer ein paar
+// tausend Steine, damit kostet der ganze Kram zwei Zeichenaufrufe.
+function buildLooseStones(scene) {
+  let seed = 77123;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const small = [];
+  const big = [];
+  const at = (s, lat) => ({
+    x: s.x - Math.sin(s.yaw) * lat,
+    z: s.z + Math.cos(s.yaw) * lat,
+  });
+
+  for (let sM = 0; sM < LOOP_LEN; sM += 1.7) {
+    const s = sampleAt(sM / LOOP_LEN);
+    for (const side of [-1, 1]) {
+      const n = 1 + Math.floor(rnd() * 3);
+      for (let k = 0; k < n; k++) {
+        const lat = side * (TRACK_HALF + 0.15 + rnd() * rnd() * 3.4);
+        const p = at(s, lat);
+        small.push({
+          x: p.x, z: p.z, y: groundHeight(p.x, p.z),
+          s: 0.035 + rnd() * rnd() * 0.10,
+          rx: rnd() * 6.28, ry: rnd() * 6.28, rz: rnd() * 6.28,
+          c: rnd(),
+        });
+      }
+    }
+    // einzelne Kiesel auf der Bahn, damit der Belag nicht zu sauber wirkt
+    if (rnd() < 0.42) {
+      const p = at(s, (rnd() * 2 - 1) * (TRACK_HALF - 1.0));
+      small.push({
+        x: p.x, z: p.z, y: groundHeight(p.x, p.z),
+        s: 0.025 + rnd() * 0.045,
+        rx: rnd() * 6.28, ry: rnd() * 6.28, rz: rnd() * 6.28,
+        c: rnd(),
+      });
+    }
+    if (sM % 23 < 1.7) {
+      const p = at(s, (rnd() < 0.5 ? -1 : 1) * (TRACK_HALF + 1.4 + rnd() * 3.2));
+      big.push({
+        x: p.x, z: p.z, y: groundHeight(p.x, p.z),
+        s: 0.16 + rnd() * 0.24,
+        rx: rnd() * 6.28, ry: rnd() * 6.28, rz: rnd() * 6.28,
+        c: rnd(),
+      });
+    }
+  }
+
+  // Tetraeder: vier Dreiecke pro Kiesel, kantig wie ein Splittstein und
+  // billiger als eine Kugel. 2400 Stueck kosten damit nur ~10k Dreiecke.
+  const geo = new THREE.TetrahedronGeometry(1, 0);
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.94, metalness: 0, flatShading: true });
+  const m4 = new THREE.Matrix4();
+  const q4 = new THREE.Quaternion();
+  const e4 = new THREE.Euler();
+  const v4 = new THREE.Vector3();
+  const s4 = new THREE.Vector3();
+  const col = new THREE.Color();
+
+  const make = (list, shadow) => {
+    const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, list.length));
+    list.forEach((p, i) => {
+      e4.set(p.rx, p.ry, p.rz);
+      q4.setFromEuler(e4);
+      v4.set(p.x, p.y + p.s * 0.35, p.z);
+      s4.set(p.s * (0.8 + p.c * 0.7), p.s * (0.55 + p.c * 0.4), p.s * (0.8 + (1 - p.c) * 0.6));
+      m4.compose(v4, q4, s4);
+      mesh.setMatrixAt(i, m4);
+      col.setHSL(0.09 + p.c * 0.03, 0.10 + p.c * 0.10, 0.34 + p.c * 0.16);
+      mesh.setColorAt(i, col);
+    });
+    mesh.count = list.length;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.castShadow = shadow;
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.computeBoundingSphere();
+    scene.add(mesh);
+    return mesh;
+  };
+  make(small, false);
+  make(big, true);
 }
 
 export function buildTrack(scene) {
@@ -626,38 +710,26 @@ export function buildTrack(scene) {
   const grass = grassMaps();
   buildDeck(scene, dirt, grass);
 
-  // Fahrspur etwas heller und mit feineren Rillen
-  const laneMat = new THREE.MeshStandardMaterial({
-    map: dirt.map.clone(), normalMap: dirt.normal,
-    normalScale: new THREE.Vector2(0.45, 0.45),
-    color: 0xc9ab8a, roughness: 0.94, metalness: 0.02,
+  // Zwei ausgefahrene Radspuren statt einer hellen Fahrspur ueber die ganze
+  // Breite: so sieht der Belag nach Rennen aus und die Kachel faellt nicht auf.
+  const rutMat = new THREE.MeshStandardMaterial({
+    map: dirt.map, normalMap: dirt.normal, roughnessMap: dirt.rough,
+    color: 0xa08a6c, roughness: 1, metalness: 0,
+    transparent: true, opacity: 0.30, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -8,
   });
-  laneMat.map.repeat.set(1, 1);
-  // 9 cm ueber dem Boden: das Deck ist ein 1.6-m-Raster und stach sonst mit
-  // einzelnen Dreiecken durch die Fahrspur.
-  const lane = buildStripe(0, TRACK_HALF - 0.35, 0.055, laneMat, 6);
-  if (lane) scene.add(lane);
-
-  const rutMat = new THREE.MeshStandardMaterial({
-    map: dirt.map.clone(), normalMap: dirt.normal,
-    color: 0x8c6c4a, roughness: 1, metalness: 0,
-    polygonOffset: true, polygonOffsetFactor: -12, polygonOffsetUnits: -12,
-  });
-  for (const off of [-1.6, 1.6]) {
-    const rut = buildStripe(off, 0.2, 0.13, rutMat, 2);
-    if (rut) scene.add(rut);
+  for (const off of [-1.35, 1.35]) {
+    const rut = buildStripe(off, 0.23, 0.05, rutMat, 3);
+    if (rut) { rut.renderOrder = 1; scene.add(rut); }
   }
 
-  // helle Randlinie wie auf einer Naturstrecke abgesteckt
+  // Randlinie: duenn und gebrochen, kein weisser Strich quer ueber die Bahn
   const lineMat = new THREE.MeshStandardMaterial({
-    color: 0xe6e2d8, roughness: 0.8,
-    polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+    map: dirt.map, color: 0xd7cfba, roughness: 1, metalness: 0,
+    polygonOffset: true, polygonOffsetFactor: -10, polygonOffsetUnits: -10,
   });
-  // Die Randlinie liegt genau auf der Kante der Fahrspur und deutlich darueber:
-  // tiefer gesetzt blitzte sie als helle Dreiecke durch den Lehm.
-  for (const off of [-(TRACK_HALF - 0.35), TRACK_HALF - 0.35]) {
-    const line = buildStripe(off, 0.13, 0.11, lineMat, 1);
+  for (const off of [-(TRACK_HALF - 0.5), TRACK_HALF - 0.5]) {
+    const line = buildStripe(off, 0.09, 0.07, lineMat, 1);
     if (line) scene.add(line);
   }
 
@@ -665,6 +737,7 @@ export function buildTrack(scene) {
   const forest = buildForest(scene, { groundHeight, trackInfo, insideLoop, TRACK_HALF, ARENA_X, ARENA_Z });
 
   buildRoadside(scene);
+  buildLooseStones(scene);
 
   return { dirt, grass, plants: forest.plants };
 }
