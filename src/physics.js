@@ -60,7 +60,7 @@ export function createSim(hooks) {
     pitch: 0, pitchVel: 0,
     airT: 0, airYaw: 0,
     crashT: 0,
-    lean: 0, steer: 0,
+    lean: 0, steer: 0, steerAngle: 0,
     charge: 0, charging: false,
     whip: 0, whipT: 0,
     roll: 0, rollVel: 0,     // Tabletop / Barrel Roll um die Fahrtrichtung
@@ -95,7 +95,7 @@ export function createSim(hooks) {
     state.grounded = true;
     state.pitch = 0; state.pitchVel = 0;
     state.airT = 0; state.airYaw = 0; state.crashT = 0;
-    state.lean = 0; state.steer = 0;
+    state.lean = 0; state.steer = 0; state.steerAngle = 0;
     state.charge = 0; state.charging = false;
     state.whip = 0; state.whipT = 0;
     state.roll = 0; state.rollVel = 0;
@@ -127,7 +127,7 @@ export function createSim(hooks) {
     state.speed = 0; state.vy = 0;
     state.pitch = 0; state.pitchVel = 0;
     state.grounded = true; state.crashT = 0;
-    state.lean = 0; state.whip = 0; state.whipT = 0;
+    state.lean = 0; state.whip = 0; state.whipT = 0; state.steerAngle = 0;
     state.airYaw = 0; state.airT = 0;
     state.charge = 0; state.charging = false;
     state.roll = 0; state.rollVel = 0;
@@ -349,23 +349,33 @@ export function createSim(hooks) {
       // Bremsen: vorn 70 %, hinten 30 %, beide an der Reifengrenze
       const fBrake = brake * (0.7 * mu * nFront + 0.3 * mu * nRear);
 
-      // Lenken: kinematisch, dann auf die Seitenfuehrung begrenzt
+      // Lenken wie in MXGP/Trials: der Lenkeinschlag wird so gewaehlt, dass die
+      // Seitenfuehrung (mu * g) ihn gerade traegt. Bei Schrittgeschwindigkeit
+      // dreht das Bike dadurch eng, bei Tempo weit - und ein Lenkimpuls kostet
+      // kein Tempo mehr, weil die Kinematik nicht dauernd ueber der Haftgrenze
+      // liegt und die Reglung deshalb staendig Tempo wegnehmen muesste.
       const spd = Math.abs(state.speed);
-      const steerLock = 0.5 * (1 - 0.72 * Math.min(1, spd / 17));
-      const delta = state.steer * steerLock;
-      let yawRate = (state.speed * Math.tan(delta)) / SPEC.wheelbase;
-      const latMax = mu * G * 0.92;
-      const yawMax = latMax / Math.max(2.5, spd);
-      if (Math.abs(yawRate) > yawMax) {
-        // Rutschen: Seitenfuehrung reicht nicht, Tempo wird abgebaut
-        const over = Math.abs(yawRate) - yawMax;
-        yawRate = Math.sign(yawRate) * yawMax;
-        state.speed -= Math.sign(state.speed) * over * 0.28 * dt * Math.max(1, spd * 0.25);
+      const latMax = mu * G * 1.15;
+      const yawMax = latMax / Math.max(1.3, spd);
+      const deltaMax = Math.atan((yawMax * SPEC.wheelbase) / Math.max(spd, 0.8));
+      const lock = Math.min(0.62, deltaMax * 1.06);
+      const delta = state.steer * lock;
+      // Im Stand rangieren: kleiner Drehimpuls unabhaengig vom Tempo
+      const pivot = state.steer * 0.7 * (1 - Math.min(1, spd / 2.4)) * (state.speed < -0.2 ? -1 : 1);
+      let yawRate = (state.speed * Math.tan(delta)) / SPEC.wheelbase + pivot;
+      const cap = yawMax * 1.08;
+      const over = Math.abs(yawRate) - cap;
+      if (over > 0) {
+        // Erst ueber der Haftgrenze schiebt das Rad ueber die Seite und kostet
+        // etwas Tempo; innerhalb der Grenze bleibt das Tempo unangetastet.
+        yawRate = Math.sign(yawRate) * cap;
+        state.speed -= Math.sign(state.speed) * Math.min(1.6, over * 1.2) * dt;
       }
-      if (spd > 0.25) state.yaw += yawRate * dt;
+      if (spd > 0.2 || Math.abs(pivot) > 0.01) state.yaw += yawRate * dt;
       state.yawRate = yawRate;
+      state.steerAngle = delta;
       state.lean += (Math.atan2(state.speed * yawRate, G) - state.lean) * Math.min(1, 10 * dt);
-      state.lean = clamp(state.lean, -0.92, 0.92);
+      state.lean = clamp(state.lean, -0.95, 0.95);
 
       // Laengs
       updateContact();
