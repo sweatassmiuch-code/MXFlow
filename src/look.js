@@ -113,8 +113,8 @@ export function setupLighting(scene) {
   const hemi = new THREE.HemisphereLight(0xd7e7fb, 0x6b7948, 0.95);
   scene.add(hemi);
 
-  // 1024er Schattenkarte ueber 36 m: gleiche Schaerfe wie vorher, ein Viertel
-  // der Fuellkosten im Schatten-Durchlauf.
+  // 2048er Schattenkarte ueber 44 m: scharf am Bike, und die Baumwand am
+  // Streckenrand liegt ausserhalb und legt keinen dunklen Fleck auf die Bahn.
   const sun = new THREE.DirectionalLight(0xfff3e0, 3.15);
   sun.position.copy(SUN_DIR).multiplyScalar(70);
   sun.castShadow = true;
@@ -138,21 +138,4 @@ export function setupLighting(scene) {
   scene.add(bounce);
 
   return { sun, hemi, fill };
-}
-
-// Weicher Lichtkranz fuer Flutlichter und Lampen (kein Postprocessing noetig).
-export function glowTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grd.addColorStop(0, 'rgba(255,246,224,1)');
-  grd.addColorStop(0.25, 'rgba(255,232,190,0.55)');
-  grd.addColorStop(0.6, 'rgba(255,214,150,0.16)');
-  grd.addColorStop(1, 'rgba(255,200,120,0)');
-  g.fillStyle = grd;
-  g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
 }
