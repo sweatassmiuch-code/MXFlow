@@ -82,7 +82,6 @@ export function createSim(hooks) {
   const contact = { hf: 0, hr: 0, slope: 0 };
   const lastSafe = new THREE.Vector3();
   let safeTimer = 0;
-  let prevH = 0;
   let aLong = 0;              // fuer die Lastverlagerung im naechsten Schritt
 
   function spawn() {
@@ -107,7 +106,6 @@ export function createSim(hooks) {
     state.slope = 0; state.surfVy = 0;
     state.half = false; state.lapS = 0;
     aLong = 0;
-    prevH = state.pos.y;
     lastSafe.copy(state.pos);
     updateContact();
   }
@@ -136,7 +134,6 @@ export function createSim(hooks) {
     state.suspF = 0; state.suspR = 0; state.suspVF = 0; state.suspVR = 0;
     state.wheelie = 0; state.weight = 0;
     state.gear = 1; state.rpm = SPEC.idle;
-    prevH = state.pos.y;
     updateContact();
     emit('onRespawn');
   }
@@ -395,7 +392,6 @@ export function createSim(hooks) {
       const rampSlope = Math.atan2(groundNow - groundHeight(bx, bz), 1.6);
       const vyGround = state.speed * Math.tan(clamp(rampSlope, -1.1, 1.1));
       state.surfVy += (vyGround - state.surfVy) * (1 - Math.exp(-30 * dt));
-      prevH = groundNow;
 
       // Motorbremsung: vom Gas gehen verzoegert beim Viertakt spuerbar
       const engineBrake = (!inp.gas && Math.abs(state.speed) > 1.5) ? 0.55 : 0;
