@@ -350,6 +350,8 @@ function readInput() {
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _m = new THREE.Matrix4();
+const _steerQ = new THREE.Quaternion();
+const _upAxis = new THREE.Vector3(0, 1, 0);
 
 function updateBikeVisual(dt) {
   bikeRoot.position.copy(state.pos);
@@ -388,10 +390,14 @@ function updateBikeVisual(dt) {
   spinGroup.rotation.x = -Math.max(0, state.suspF) * 0.3;
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
-  // Sichtbarer Lenkeinschlag: das Vorderrad dreht samt Gabel mit. Der echte
-  // Einschlag beim Rangieren (bis 35 Grad) wuerde die Gabel aus dem Rahmen
-  // hebeln, deshalb ist die Optik bei 12.6 Grad gedeckelt.
-  if (bike.steer) bike.steer.rotation.y = -Math.max(-0.22, Math.min(0.22, state.steerAngle || 0));
+  // Lenkoptik: gedreht wird um die Steuerkopfachse, nicht um die Radmitte.
+  // Der sichtbare Einschlag bleibt bei 15 Grad - Gabelholme und Lenker stecken
+  // im statischen Modell und wuerden bei 35 Grad nicht mitdrehen.
+  if (bike.steer) {
+    const a = Math.max(-0.26, Math.min(0.26, state.steerAngle || 0));
+    _steerQ.setFromAxisAngle(bike.steerAxis || _upAxis, -a);
+    bike.steer.quaternion.copy(_steerQ);
+  }
 
   // Der Fahrer lebt mit: Gewichtsverlagerung schiebt ihn nach vorn/hinten, die
   // Federung nimmt ihn beim Einfedern mit. Ohne das klebte er wie eine Figur

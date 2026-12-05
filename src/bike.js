@@ -22,8 +22,6 @@ export function defaultPoints() {
 }
 
 // ---------------------------------------------------------------- Ersatz-Bike
-// Nur noch ein Platzhalter fuer Ankerpunkte und Rollachsen. Er bleibt im Spiel
-// unsichtbar: lieber ein fehlendes Modell als die alten Fake-Reifen.
 export function buildBike() {
   const root = new THREE.Group();
   const dark = new THREE.MeshStandardMaterial({ color: 0x22262c, roughness: 0.7, metalness: 0.2 });
@@ -264,22 +262,28 @@ export function loadBikeModel(bike, parent, url, options) {
 
       // Vorderrad bekommt einen eigenen Drehpunkt: so lenkt es sichtbar mit,
       // die Rollachse bleibt dabei unveraendert. Gabel, Bremssattel und
-      // Schutzblech (die starre Flaeche) drehen mit - sonst steht der Reifen
-      // sichtbar schief in einer geraden Gabel.
+      // Schutzblech (die starre Flaeche) drehen mit.
       if (isFront && node.parent) {
         const wheelPos = node.position.clone();
+        // Drehpunkt ist der Steuerkopf, nicht die Radmitte: der Vorderbau
+        // dreht um die echte, um die Rake-Achse nach hinten geneigte Achse.
+        const axle = wheelPos;
+        const toHead = new THREE.Vector3(-0.42, 1, 0).normalize();
+        const headPos = axle.clone().addScaledVector(toHead, 0.55 * (R / 0.36));
         steerPivot = new THREE.Group();
         steerPivot.name = 'wheel-front-steer';
-        steerPivot.position.copy(wheelPos);
+        steerPivot.position.copy(headPos);
         node.parent.add(steerPivot);
-        node.position.set(0, 0, 0);
+        // Rad sitzt um den Versatz zum Steuerkopf versetzt im Pivot.
+        node.position.copy(axle).sub(headPos);
         steerPivot.add(node);
         if (split) {
           // Die starre Flaeche liegt noch im Raum des Elternteils: um den
           // Versatz des Drehpunkts zurueck, dann sitzt sie im Pivot.
-          split.mesh.geometry.translate(-wheelPos.x, -wheelPos.y, -wheelPos.z);
+          split.mesh.geometry.translate(-headPos.x, -headPos.y, -headPos.z);
           steerPivot.add(split.mesh);
         }
+        steerPivot.userData.axis = toHead.normalize();
       } else if (split && node.parent) {
         node.parent.add(split.mesh);
       }
@@ -331,6 +335,7 @@ export function loadBikeModel(bike, parent, url, options) {
       if (bike.root && bike.root.parent === parent) parent.remove(bike.root);
       bike.wheels = wheelNodes.map((n) => ({ node: n, dir: 1 }));
       bike.steer = steerPivot;
+      bike.steerAxis = steerPivot ? steerPivot.userData.axis.clone() : new THREE.Vector3(0, 1, 0);
       bike.points = points;
     }
     if (o.onLoad) o.onLoad(points);
