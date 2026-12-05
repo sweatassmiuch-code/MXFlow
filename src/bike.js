@@ -268,7 +268,7 @@ function splitFrontAssembly(body, wrap) {
   geom.setIndex(new THREE.BufferAttribute(new Uint32Array(rest), 1));
   geom.computeBoundingSphere();
   geom.computeBoundingBox();
-  return { mesh, frontTris: front.length / 3 };
+  return { mesh };
 }
 
 // Lenkerbreite und Vorderachse messen. Der Lenker ist die breiteste Stelle
@@ -302,7 +302,7 @@ function measureSteering(body, wrap, frontWheel) {
   const axis = bar.clone().sub(axle);
   if (axis.y < 0.5) axis.set(-0.535, 0.845, 0);
   axis.normalize();
-  return { bar, axle, axis };
+  return { bar, axis };
 }
 
 // ---------------------------------------------------------------- echtes Modell
@@ -395,7 +395,6 @@ export function loadBikeModel(bike, parent, url, options) {
       steer = new THREE.Group();
       steer.name = 'wheel-front-steer';
       steer.position.copy(m.bar);
-      steer.userData.axis = m.axis.clone();
       wrap.add(steer);
       wrap.updateMatrixWorld(true);
 
