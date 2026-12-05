@@ -80,7 +80,9 @@ export function spinWheels(bike, radians) {
 
 function subGeometry(src, tris) {
   const g = new THREE.BufferGeometry();
-  for (const key in src.attributes) g.setAttribute(key, src.attributes[key]);
+  // Attribute kopieren, nicht teilen: Rad und starre Flaeche bekommen sonst
+  // denselben Puffer, und ein translate() an der Gabel verschiebt das Rad mit.
+  for (const key in src.attributes) g.setAttribute(key, src.attributes[key].clone());
   g.setIndex(new THREE.BufferAttribute(new Uint32Array(tris), 1));
   return g;
 }
