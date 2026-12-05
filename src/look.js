@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 // ------------------------------------------------------------------ Lichtbild
-// Tageslicht ueber dem Wald: hohe Sonne, kuehler Himmel, warmer Bodenanteil.
-// Der Himmel ist eine Kuppel mit Sonnenscheibe und Wolkenband, aus ihr wird
-// zusaetzlich die Umgebungskarte (IBL) fuer Metall und Lack gebaut.
-export const SUN_DIR = new THREE.Vector3(0.42, 0.66, 0.35).normalize();
+// Abendsonne tief ueber der Arena: lange Schatten, warmes Gegenlicht, kuehle
+// Himmelsreflexe. Der Himmel ist eine Kuppel mit Sonnenscheibe und Wolkenband,
+// aus ihr wird zusaetzlich die Umgebungskarte (IBL) fuer Metall und Lack gebaut.
+export const SUN_DIR = new THREE.Vector3(0.36, 0.82, 0.30).normalize();
 
 const SKY = {
   zenith: new THREE.Color('#1f5aa8'),
@@ -79,7 +79,7 @@ export function setupSky(scene) {
   dome.castShadow = false;
   dome.receiveShadow = false;
   scene.add(dome);
-  scene.fog = new THREE.Fog(0xbfd0dc, 120, 420);
+  scene.fog = new THREE.Fog(0xc4d1d8, 105, 520);
   return dome;
 }
 
@@ -110,29 +110,29 @@ export function buildEnvironment(renderer) {
 }
 
 export function setupLighting(scene) {
-  const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x76854f, 1.0);
+  const hemi = new THREE.HemisphereLight(0xd7e7fb, 0x6b7948, 0.95);
   scene.add(hemi);
 
   // 1024er Schattenkarte ueber 36 m: gleiche Schaerfe wie vorher, ein Viertel
   // der Fuellkosten im Schatten-Durchlauf.
-  const sun = new THREE.DirectionalLight(0xfff6e4, 3.4);
+  const sun = new THREE.DirectionalLight(0xfff3e0, 3.15);
   sun.position.copy(SUN_DIR).multiplyScalar(70);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
+  sun.shadow.mapSize.set(2048, 2048);
   const c = sun.shadow.camera;
-  c.left = -18; c.right = 18; c.top = 18; c.bottom = -18;
-  c.near = 1; c.far = 140;
-  sun.shadow.bias = -0.0006;
-  sun.shadow.normalBias = 0.03;
+  c.left = -22; c.right = 22; c.top = 22; c.bottom = -22;
+  c.near = 1; c.far = 150;
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.04;
   scene.add(sun);
   scene.add(sun.target);
 
   // kuehles Gegenlicht von der Gegenseite haelt die Schattenseite lesbar
-  const fill = new THREE.DirectionalLight(0xa8cbee, 0.45);
+  const fill = new THREE.DirectionalLight(0xa8cbee, 0.38);
   fill.position.set(-SUN_DIR.x * 50, 24, -SUN_DIR.z * 50);
   scene.add(fill);
 
-  // warmes Streiflicht von unten gegen den Waldboden
+  // warmes Streiflicht von unten gegen die Flutlichtanlage
   const bounce = new THREE.DirectionalLight(0xffd9a0, 0.15);
   bounce.position.set(0, -1, 0);
   scene.add(bounce);
@@ -140,7 +140,7 @@ export function setupLighting(scene) {
   return { sun, hemi, fill };
 }
 
-// Weicher Lichtkranz fuer Sonne und warme Streiflichter (kein Postprocessing).
+// Weicher Lichtkranz fuer Flutlichter und Lampen (kein Postprocessing noetig).
 export function glowTexture() {
   const c = document.createElement('canvas');
   c.width = c.height = 128;
