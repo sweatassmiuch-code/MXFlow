@@ -238,10 +238,6 @@ function setupArmRig(holder, posed, options) {
   o.steer.updateWorldMatrix(true, false);
 
   const rig = {
-    holder,
-    skeleton,
-    bones,
-    skinned,
     update() {
       const steer = o.steer;
       if (!steer || !steer.parent) return;
@@ -364,7 +360,6 @@ export function loadRiderModel(fallbackRig, url, options) {
     }
 
     const pose = posed.userData.pose;
-    if (prePosed) console.log('[MXFlow] Fahrer: Originalpose mit Arm-Rig', src);
     if (o.onLoad) o.onLoad(holder, pose);
   }, undefined, (err) => {
     console.warn('[MXFlow] Fahrer-Modell nicht geladen', err);
