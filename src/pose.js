@@ -88,10 +88,6 @@ function buildRig(parts) {
 }
 
 // ---------------------------------------------------------------- Ketten
-const _sh = new THREE.Vector3();
-const _el = new THREE.Vector3();
-const _kn = new THREE.Vector3();
-
 function armChain(out, rig, side, lean, a1, a2, a3) {
   const leanR = lean * DEG;
   out.set(side * rig.handX, rig.handY, rig.handZ);
@@ -107,6 +103,8 @@ function armChain(out, rig, side, lean, a1, a2, a3) {
   rotateAbout(out, el, AY, -side * a3 * DEG);
   return out;
 }
+const _sh = new THREE.Vector3();
+const _el = new THREE.Vector3();
 
 function legChain(out, rig, side, hip, knee, splay) {
   out.set(side * rig.footX, rig.footY, 0);
@@ -119,21 +117,24 @@ function legChain(out, rig, side, hip, knee, splay) {
   rotateAbout(out, kn, AX, knee);
   return out;
 }
+const _kn = new THREE.Vector3();
 
 function solveArm(rig, side, lean, target) {
   let a1 = 62, a2 = 92, a3 = 10;
-  let cur = armChain(_p, rig, side, lean, a1, a2, a3).distanceToSquared(target);
+  const p = new THREE.Vector3();
   const steps = [26, 14, 8, 4, 2, 1, 0.5, 0.25];
+  let cur = armChain(p, rig, side, lean, a1, a2, a3).distanceToSquared(target);
   for (const st of steps) {
     for (let pass = 0; pass < 3; pass++) {
       let moved = false;
-      for (const v of [0, 1, 2]) {
+      const vars = [0, 1, 2];
+      for (const v of vars) {
         for (const sgn of [-1, 1]) {
           const t1 = a1 + (v === 0 ? sgn * st : 0);
           const t2 = a2 + (v === 1 ? sgn * st : 0);
           const t3 = a3 + (v === 2 ? sgn * st : 0);
           if (t1 < -25 || t1 > 145 || t2 < -20 || t2 > 160 || t3 < -80 || t3 > 110) continue;
-          const e = armChain(_p, rig, side, lean, t1, t2, t3).distanceToSquared(target);
+          const e = armChain(p, rig, side, lean, t1, t2, t3).distanceToSquared(target);
           if (e < cur - 1e-9) { a1 = t1; a2 = t2; a3 = t3; cur = e; moved = true; }
         }
       }
@@ -155,7 +156,7 @@ function solveLeg(rig, side, target) {
           const th = hip + (v === 0 ? sgn * st : 0);
           const tk = knee + (v === 1 ? sgn * st : 0);
           const ts = splay + (v === 2 ? sgn * st : 0);
-          if (th < -10 || th > 150 || tk < 0 || tk > 165 || ts < -5 || ts > 45) continue;
+          if (th < -20 || th > 168 || tk < 0 || tk > 178 || ts < -8 || ts > 62) continue;
           const e = legChain(_p, rig, side, th, tk, ts).distanceToSquared(target);
           if (e < cur - 1e-9) { hip = th; knee = tk; splay = ts; cur = e; moved = true; }
         }
@@ -171,7 +172,7 @@ export function poseRider(root, options) {
   const o = Object.assign({
     height: 1.78,
     yaw: Math.PI / 2,
-    seat: new THREE.Vector3(-0.17, 0.88, 0),
+    seat: new THREE.Vector3(-0.19, 0.95, 0),
     grips: [],
     pegs: [],
   }, options || {});
@@ -238,8 +239,10 @@ export function poseRider(root, options) {
   const armL = arms[0], armR = arms[1];
   const legL = legs[0], legR = legs[1];
 
+  // Zwischenziele fuer die Deformation
   const torsoGate = (y) => smooth((y - (rig.hipY - 0.06 * rig.H)) / (0.10 * rig.H));
   const armGate = (y) => smooth((y - (rig.shoulderY - 0.16 * rig.H)) / (0.10 * rig.H));
+
   const hipV = new THREE.Vector3(0, rig.hipY, rig.zc);
 
   for (const { g } of parts) {
