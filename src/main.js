@@ -72,6 +72,9 @@ scene.add(bikeRoot);
 
 const bike = buildBike();
 bikeModel.add(bike.root);
+// Das Ersatz-Bike bleibt unsichtbar: lieber kurz nichts als die alten
+// Fake-Reifen. Fehlt das Modell, wird es nachgeladen.
+bike.root.visible = false;
 const fallbackRider = buildRider();
 spinGroup.add(fallbackRider.root);
 
@@ -83,31 +86,32 @@ function modelReady() {
   if (ui.load && bikeLoaded && riderLoaded) ui.load.classList.remove('show');
 }
 
-loadBikeModel(bike, bikeModel, BIKE_URL, {
-  length: 2.15,
-  onLoad: (points) => {
-    bikeLoaded = true;
-    modelReady();
-    if (points) wheelRadius = points.wheelRadius || wheelRadius;
-    loadRiderModel(fallbackRider, RIDER_URL, {
-      height: 1.80,
-      points,
-      onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
-      onFail: () => { riderLoaded = true; modelReady(); },
-    });
-  },
-  onFail: (points) => {
-    bikeLoaded = true;
-    modelReady();
-    const pts = points || defaultPoints();
-    loadRiderModel(fallbackRider, RIDER_URL, {
-      height: 1.80,
-      points: pts,
-      onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
-      onFail: () => { riderLoaded = true; modelReady(); },
-    });
-  },
-});
+let bikeAttempt = 0;
+// Modell laden, bei Fehlschlag erneut versuchen - ohne Ersatz-Bike dazwischen.
+function loadBikeAssets() {
+  bikeAttempt++;
+  loadBikeModel(bike, bikeModel, BIKE_URL, {
+    length: 2.15,
+    onLoad: (points) => {
+      bikeLoaded = true;
+      modelReady();
+      if (points) wheelRadius = points.wheelRadius || wheelRadius;
+      loadRiderModel(fallbackRider, RIDER_URL, {
+        height: 1.80,
+        points,
+        onLoad: (holder) => { riderHolder = holder; riderLoaded = true; modelReady(); },
+        onFail: () => { riderLoaded = true; modelReady(); },
+      });
+    },
+    onFail: () => {
+      const sub = ui.load && ui.load.querySelector('.sub');
+      if (sub) sub.textContent = 'Modelle werden nachgeladen\u2026';
+      if (bikeAttempt <= 60) setTimeout(loadBikeAssets, 1600);
+      else if (sub) sub.textContent = 'Modelle nicht erreichbar \u2014 bitte Seite neu laden';
+    },
+  });
+}
+loadBikeAssets();
 
 // ---------------------------------------------------------------- Staub
 const DUST_MAX = 90;
@@ -384,9 +388,10 @@ function updateBikeVisual(dt) {
   spinGroup.rotation.x = -Math.max(0, state.suspF) * 0.3;
 
   spinWheels(bike, (state.speed * dt) / Math.max(0.2, wheelRadius));
-  // Vorderrad lenkt sichtbar mit: das Modell steht um 180 Grad gedreht im
-  // Bike-Raum, deshalb negativ.
-  if (bike.steer) bike.steer.rotation.y = -(state.steerAngle || 0);
+  // Sichtbarer Lenkeinschlag: das Vorderrad dreht samt Gabel mit. Der echte
+  // Einschlag beim Rangieren (bis 35 Grad) wuerde die Gabel aus dem Rahmen
+  // hebeln, deshalb ist die Optik bei 12.6 Grad gedeckelt.
+  if (bike.steer) bike.steer.rotation.y = -Math.max(-0.22, Math.min(0.22, state.steerAngle || 0));
 
   // Der Fahrer lebt mit: Gewichtsverlagerung schiebt ihn nach vorn/hinten, die
   // Federung nimmt ihn beim Einfedern mit. Ohne das klebte er wie eine Figur
